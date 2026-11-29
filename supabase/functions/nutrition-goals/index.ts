@@ -1,5 +1,4 @@
-
-import { createClient } from "npm:@supabase/supabase-js@2.119.0";
+import { createClient } from "@supabase/supabase-js";
 
 import {
   calculateAutomaticNutritionGoals,
@@ -12,7 +11,7 @@ import { validateManualGoals } from "../_shared/manual-goals.ts";
 import { validateWeightLog } from "../_shared/weight-log.ts";
 import { validateOnboarding } from "../_shared/onboarding.ts";
 
-const goalColumns = `
+const columnasMeta = `
   id,
   goal_type,
   activity_level,
@@ -27,27 +26,27 @@ const goalColumns = `
   effective_at
 `;
 
-Deno.serve(async (req: Request) => {
-  if (req.method !== "POST") {
+Deno.serve(async (solicitud: Request) => {
+  if (solicitud.method !== "POST") {
     return Response.json(
       { error: "Método no permitido." },
       { status: 405 },
     );
   }
 
-  const authorization = req.headers.get("Authorization");
+  const autorizacion = solicitud.headers.get("Authorization");
 
-  if (!authorization?.startsWith("Bearer ")) {
+  if (!autorizacion?.startsWith("Bearer ")) {
     return Response.json(
       { error: "Se requiere autenticación." },
       { status: 401 },
     );
   }
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const urlSupabase = Deno.env.get("SUPABASE_URL");
+  const claveAnonima = Deno.env.get("SUPABASE_ANON_KEY");
 
-  if (!supabaseUrl || !anonKey) {
+  if (!urlSupabase || !claveAnonima) {
     return Response.json(
       { error: "Configuración incompleta." },
       { status: 500 },
@@ -55,9 +54,9 @@ Deno.serve(async (req: Request) => {
   }
 
   // Cliente con permisos del usuario: aplica RLS.
-  const supabase = createClient(supabaseUrl, anonKey, {
+  const supabase = createClient(urlSupabase, claveAnonima, {
     global: {
-      headers: { Authorization: authorization },
+      headers: { Authorization: autorizacion },
     },
     auth: {
       autoRefreshToken: false,
@@ -65,28 +64,28 @@ Deno.serve(async (req: Request) => {
     },
   });
 
-  const token = authorization.slice("Bearer ".length).trim();
+  const token = autorizacion.slice("Bearer ".length).trim();
 
   const {
     data: { user },
-    error: authError,
+    error: errorAutenticacion,
   } = await supabase.auth.getUser(token);
 
-  if (authError || !user) {
+  if (errorAutenticacion || !user) {
     return Response.json(
       { error: "Sesión no válida." },
       { status: 401 },
     );
   }
 
-  const rawBody = await req.text();
-  let payload: Record<string, unknown> | null = null;
+  const cuerpoOriginal = await solicitud.text();
+  let cuerpo: Record<string, unknown> | null = null;
 
-  if (rawBody.trim()) {
-    let parsed: unknown;
+  if (cuerpoOriginal.trim()) {
+    let contenido: unknown;
 
     try {
-      parsed = JSON.parse(rawBody);
+      contenido = JSON.parse(cuerpoOriginal);
     } catch {
       return Response.json(
         { error: "JSON no válido." },
@@ -95,9 +94,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed)
+      typeof contenido !== "object" ||
+      contenido === null ||
+      Array.isArray(contenido)
     ) {
       return Response.json(
         { error: "Se requiere un objeto JSON." },
@@ -105,45 +104,65 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    payload = parsed as Record<string, unknown>;
+    cuerpo = contenido as Record<string, unknown>;
   }
 
   // El alta se confirma en una sola transacción; el UUID procede del token verificado.
-  if (payload?.action === "onboarding_status" || payload?.action === "complete_onboarding") {
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    if (!serviceKey) {
-      return Response.json({ error: "No se pudo preparar el guardado." }, { status: 500 });
+  if (
+    cuerpo?.action === "onboarding_status" ||
+    cuerpo?.action === "complete_onboarding"
+  ) {
+    const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!claveServicio) {
+      return Response.json({ error: "No se pudo preparar el guardado." }, {
+        status: 500,
+      });
     }
-    const admin = createClient(supabaseUrl, serviceKey, {
+    const admin = createClient(urlSupabase, claveServicio, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    if (payload.action === "onboarding_status") {
-      const { data, error } = await admin.rpc("get_onboarding_state", { p_user_id: user.id });
-      if (error) return Response.json({ error: "No se pudo consultar tu configuración." }, { status: 500 });
+    if (cuerpo.action === "onboarding_status") {
+      const { data, error } = await admin.rpc("get_onboarding_state", {
+        p_user_id: user.id,
+      });
+      if (error) {
+        return Response.json({
+          error: "No se pudo consultar tu configuración.",
+        }, { status: 500 });
+      }
       return Response.json({ onboarding: data });
     }
     let input;
     try {
-      input = validateOnboarding(payload);
+      input = validateOnboarding(cuerpo);
     } catch (error) {
       return Response.json({
-        error: error instanceof Error ? error.message : "Revisa los datos del perfil.",
-        ...(error instanceof NutritionCalculationError ? { code: error.code } : {}),
+        error: error instanceof Error
+          ? error.message
+          : "Revisa los datos del perfil.",
+        ...(error instanceof NutritionCalculationError
+          ? { code: error.code }
+          : {}),
       }, { status: error instanceof NutritionCalculationError ? 422 : 400 });
     }
-    const { data, error } = await admin.rpc("complete_onboarding", { ...input, p_user_id: user.id });
+    const { data, error } = await admin.rpc("complete_onboarding", {
+      ...input,
+      p_user_id: user.id,
+    });
     if (error) {
-      return Response.json({ error: "No se pudieron guardar tus datos. Puedes volver a intentarlo." }, { status: 500 });
+      return Response.json({
+        error: "No se pudieron guardar tus datos. Puedes volver a intentarlo.",
+      }, { status: 500 });
     }
     return Response.json({ onboarding: data });
   }
 
   // Las metas manuales se validan con los mismos límites y precisión de Kotlin.
-  if (payload?.action === "save_manual") {
-    let manualGoals;
+  if (cuerpo?.action === "save_manual") {
+    let metasManuales;
 
     try {
-      manualGoals = validateManualGoals(payload);
+      metasManuales = validateManualGoals(cuerpo);
     } catch (error) {
       return Response.json(
         {
@@ -155,24 +174,20 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data: savedGoal, error: saveError } = await supabase
+    const { data: savedGoal, error: errorGuardado } = await supabase
       .rpc("save_manual_nutrition_goal", {
-        p_goal_type: manualGoals.goalType,
-        p_activity_level: manualGoals.activityLevel,
-        p_daily_calorie_target:
-          manualGoals.dailyCalorieTarget,
-        p_daily_protein_target_g:
-          manualGoals.dailyProteinTargetG,
-        p_daily_carbs_target_g:
-          manualGoals.dailyCarbsTargetG,
-        p_daily_fat_target_g:
-          manualGoals.dailyFatTargetG,
+        p_goal_type: metasManuales.goalType,
+        p_activity_level: metasManuales.activityLevel,
+        p_daily_calorie_target: metasManuales.dailyCalorieTarget,
+        p_daily_protein_target_g: metasManuales.dailyProteinTargetG,
+        p_daily_carbs_target_g: metasManuales.dailyCarbsTargetG,
+        p_daily_fat_target_g: metasManuales.dailyFatTargetG,
       })
-      .select(goalColumns)
+      .select(columnasMeta)
       .single();
 
-    if (saveError) {
-      console.error("Error RPC manual:", saveError.message);
+    if (errorGuardado) {
+      console.error("Error RPC manual:", errorGuardado.message);
 
       return Response.json(
         { error: "No se pudo guardar la meta manual." },
@@ -189,15 +204,15 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 2. NUEVO: GUARDAR O ACTUALIZAR UN PESO.
-  const isSavingWeight = payload?.action === "save_weight";
+  // Guardar o actualizar el registro de peso.
+  const guardandoPeso = cuerpo?.action === "save_weight";
   let savedWeight = null;
 
-  if (isSavingWeight) {
-    let weightInput;
+  if (guardandoPeso) {
+    let datosPeso;
 
     try {
-      weightInput = validateWeightLog(payload!);
+      datosPeso = validateWeightLog(cuerpo!);
     } catch (error) {
       return Response.json(
         {
@@ -214,8 +229,8 @@ Deno.serve(async (req: Request) => {
       .upsert(
         {
           user_id: user.id,
-          measured_on: weightInput.measuredOn,
-          weight_kg: weightInput.weightKg,
+          measured_on: datosPeso.measuredOn,
+          weight_kg: datosPeso.weightKg,
         },
         {
           onConflict: "user_id,measured_on",
@@ -236,25 +251,25 @@ Deno.serve(async (req: Request) => {
     savedWeight = data;
   }
 
-  // 3. OBTENER PERFIL.
-  const { data: profile, error: profileError } = await supabase
+  // Consultar el perfil del usuario.
+  const { data: profile, error: errorPerfil } = await supabase
     .from("profiles")
     .select("age_years, height_cm, sex_for_formula")
     .eq("user_id", user.id)
     .maybeSingle();
 
-  if (profileError) {
+  if (errorPerfil) {
     return Response.json(
       {
         error: "No se pudo consultar el perfil.",
-        ...(isSavingWeight ? { weightSaved: true, savedWeight } : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 500 },
     );
   }
 
   // Siempre utilizar el último peso por fecha.
-  const { data: weight, error: weightError } = await supabase
+  const { data: weight, error: errorPeso } = await supabase
     .from("body_weight_logs")
     .select("weight_kg, measured_on")
     .eq("user_id", user.id)
@@ -262,11 +277,11 @@ Deno.serve(async (req: Request) => {
     .limit(1)
     .maybeSingle();
 
-  if (weightError) {
+  if (errorPeso) {
     return Response.json(
       {
         error: "No se pudo consultar el último peso.",
-        ...(isSavingWeight ? { weightSaved: true, savedWeight } : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 500 },
     );
@@ -277,9 +292,7 @@ Deno.serve(async (req: Request) => {
     ? null
     : Number(profile.height_cm);
   const sexForFormula = profile?.sex_for_formula ?? null;
-  const weightKg = weight?.weight_kg == null
-    ? null
-    : Number(weight.weight_kg);
+  const weightKg = weight?.weight_kg == null ? null : Number(weight.weight_kg);
 
   const missingFields: string[] = [];
 
@@ -290,13 +303,9 @@ Deno.serve(async (req: Request) => {
   }
   if (weightKg === null) missingFields.push("weightKg");
 
-  const baseResponse = {
-    profile: profile
-      ? { ageYears, heightCm, sexForFormula }
-      : null,
-    currentWeight: weight
-      ? { weightKg, measuredOn: weight.measured_on }
-      : null,
+  const respuestaBase = {
+    profile: profile ? { ageYears, heightCm, sexForFormula } : null,
+    currentWeight: weight ? { weightKg, measuredOn: weight.measured_on } : null,
     calculationReadiness: {
       canCalculate: missingFields.length === 0,
       missingFields,
@@ -304,11 +313,11 @@ Deno.serve(async (req: Request) => {
   };
 
   // Consultar perfil y último peso sin guardar.
-  if (payload === null) {
-    return Response.json(baseResponse);
+  if (cuerpo === null) {
+    return Response.json(respuestaBase);
   }
 
-  const action = payload.action;
+  const action = cuerpo.action;
 
   if (
     action !== "preview" &&
@@ -321,13 +330,13 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 4. LEER META VIGENTE SI NECESITAMOS GUARDAR.
-  let previousGoal = null;
+  // Consultar la meta nutricional vigente.
+  let metaAnterior = null;
 
   if (action !== "preview") {
     const { data, error } = await supabase
       .from("user_goals")
-      .select(goalColumns)
+      .select(columnasMeta)
       .eq("user_id", user.id)
       .order("effective_at", { ascending: false })
       .order("id", { ascending: false })
@@ -338,43 +347,39 @@ Deno.serve(async (req: Request) => {
       return Response.json(
         {
           error: "No se pudo consultar la meta vigente.",
-          ...(isSavingWeight
-            ? { weightSaved: true, savedWeight }
-            : {}),
+          ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
         },
         { status: 500 },
       );
     }
 
-    previousGoal = data;
+    metaAnterior = data;
   }
 
   // Si se guardó un peso y NO existe meta automática,
   // no debemos crear ni modificar metas nutricionales.
   if (
-    isSavingWeight &&
-    previousGoal?.nutrition_goal_mode !== "automatic"
+    guardandoPeso &&
+    metaAnterior?.nutrition_goal_mode !== "automatic"
   ) {
     return Response.json({
-      message: previousGoal?.nutrition_goal_mode === "manual"
+      message: metaAnterior?.nutrition_goal_mode === "manual"
         ? "Peso guardado. La meta manual se mantiene."
         : "Peso guardado. Todavía no hay una meta automática.",
       weightSaved: true,
       savedWeight,
       goalUpdated: false,
-      currentGoal: previousGoal,
+      currentGoal: metaAnterior,
     });
   }
 
   // Al registrar peso se reutilizan los parámetros
   // de la meta automática que ya estaba vigente.
-  const activityLevel = isSavingWeight
-    ? previousGoal?.activity_level
-    : payload.activityLevel;
+  const activityLevel = guardandoPeso
+    ? metaAnterior?.activity_level
+    : cuerpo.activityLevel;
 
-  const goalType = isSavingWeight
-    ? previousGoal?.goal_type
-    : payload.goalType;
+  const goalType = guardandoPeso ? metaAnterior?.goal_type : cuerpo.goalType;
 
   if (
     !isActivityLevel(activityLevel)
@@ -382,9 +387,7 @@ Deno.serve(async (req: Request) => {
     return Response.json(
       {
         error: "Nivel de actividad no válido.",
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
-          : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 400 },
     );
@@ -396,9 +399,7 @@ Deno.serve(async (req: Request) => {
     return Response.json(
       {
         error: "Objetivo físico no válido.",
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
-          : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 400 },
     );
@@ -407,21 +408,19 @@ Deno.serve(async (req: Request) => {
   if (missingFields.length > 0) {
     return Response.json(
       {
-        ...baseResponse,
+        ...respuestaBase,
         error: "Faltan datos para calcular las metas.",
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
-          : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 422 },
     );
   }
 
   // Cálculo definitivo con las mismas reglas y redondeos de la vista previa Kotlin.
-  let nutritionResult;
+  let resultadoNutricional;
 
   try {
-    nutritionResult = calculateAutomaticNutritionGoals({
+    resultadoNutricional = calculateAutomaticNutritionGoals({
       ageYears: ageYears!,
       heightCm: heightCm!,
       sexForFormula: sexForFormula as "male" | "female",
@@ -434,11 +433,13 @@ Deno.serve(async (req: Request) => {
 
     return Response.json(
       {
-        error: error instanceof NutritionCalculationError ? error.message : "No se pudieron calcular las metas.",
-        ...(error instanceof NutritionCalculationError ? { code: error.code } : {}),
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
+        error: error instanceof NutritionCalculationError
+          ? error.message
+          : "No se pudieron calcular las metas.",
+        ...(error instanceof NutritionCalculationError
+          ? { code: error.code }
           : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 422 },
     );
@@ -446,82 +447,70 @@ Deno.serve(async (req: Request) => {
 
   if (action === "preview") {
     return Response.json({
-      ...baseResponse,
+      ...respuestaBase,
       nutritionPreview: {
         nutritionGoalMode: "automatic",
         activityLevel,
         goalType,
-        ...nutritionResult,
+        ...resultadoNutricional,
       },
     });
   }
 
-  // 6. GUARDAR AUTOMÁTICAMENTE MEDIANTE RPC.
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  // Guardar la meta automatica mediante RPC.
+  const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-  if (!serviceKey) {
+  if (!claveServicio) {
     console.error("Falta SUPABASE_SERVICE_ROLE_KEY.");
 
     return Response.json(
       {
         error: "Configuración del servidor incompleta.",
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
-          : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 500 },
     );
   }
 
   // No reenviar el JWT del usuario a este cliente.
-  const serviceClient = createClient(supabaseUrl, serviceKey, {
+  const clienteServicio = createClient(urlSupabase, claveServicio, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
     },
   });
 
-  const { data: savedGoal, error: saveError } =
-    await serviceClient
-      .rpc("save_automatic_nutrition_goal", {
-        p_user_id: user.id,
-        p_goal_type: goalType,
-        p_activity_level: activityLevel,
-        p_daily_calorie_target:
-          nutritionResult.dailyCalorieTarget,
-        p_daily_protein_target_g:
-          nutritionResult.dailyProteinTargetG,
-        p_daily_carbs_target_g:
-          nutritionResult.dailyCarbsTargetG,
-        p_daily_fat_target_g:
-          nutritionResult.dailyFatTargetG,
-        p_calorie_adjustment_pct:
-          nutritionResult.calorieAdjustmentPct,
-        p_calculation_weight_kg:
-          nutritionResult.calculationWeightKg,
-        p_estimated_tdee_kcal:
-          nutritionResult.estimatedTdeeKcal,
-      })
-      .select(goalColumns)
-      .single();
+  const { data: savedGoal, error: errorGuardado } = await clienteServicio
+    .rpc("save_automatic_nutrition_goal", {
+      p_user_id: user.id,
+      p_goal_type: goalType,
+      p_activity_level: activityLevel,
+      p_daily_calorie_target: resultadoNutricional.dailyCalorieTarget,
+      p_daily_protein_target_g: resultadoNutricional.dailyProteinTargetG,
+      p_daily_carbs_target_g: resultadoNutricional.dailyCarbsTargetG,
+      p_daily_fat_target_g: resultadoNutricional.dailyFatTargetG,
+      p_calorie_adjustment_pct: resultadoNutricional.calorieAdjustmentPct,
+      p_calculation_weight_kg: resultadoNutricional.calculationWeightKg,
+      p_estimated_tdee_kcal: resultadoNutricional.estimatedTdeeKcal,
+    })
+    .select(columnasMeta)
+    .single();
 
-  if (saveError) {
-    console.error("Error RPC automática:", saveError.message);
+  if (errorGuardado) {
+    console.error("Error RPC automática:", errorGuardado.message);
 
     return Response.json(
       {
         error: "No se pudo guardar la meta automática.",
-        ...(isSavingWeight
-          ? { weightSaved: true, savedWeight }
-          : {}),
+        ...(guardandoPeso ? { weightSaved: true, savedWeight } : {}),
       },
       { status: 500 },
     );
   }
 
-  const alreadyUpToDate = previousGoal?.id === savedGoal.id;
+  const alreadyUpToDate = metaAnterior?.id === savedGoal.id;
 
-  if (isSavingWeight) {
+  if (guardandoPeso) {
     return Response.json({
       message: alreadyUpToDate
         ? "Peso guardado. La meta automática no necesitó cambios."
