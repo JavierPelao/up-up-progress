@@ -1,25 +1,16 @@
 
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2.119.0";
 
 import {
   calculateAutomaticNutritionGoals,
-  type ActivityLevel,
-  type PhysicalGoal,
+  isActivityLevel,
+  isPhysicalGoal,
+  NutritionCalculationError,
 } from "../_shared/nutrition-calculator.ts";
 
 import { validateManualGoals } from "../_shared/manual-goals.ts";
 import { validateWeightLog } from "../_shared/weight-log.ts";
-
-const activityLevels = [
-  "sedentary", "light", "moderate", "high", "very_high",
-] as const;
-
-const physicalGoals = [
-  "gain_muscle",
-  "lose_weight",
-  "maintain_weight",
-  "body_recomposition",
-] as const;
+import { validateOnboarding } from "../_shared/onboarding.ts";
 
 const goalColumns = `
   id,
@@ -117,7 +108,37 @@ Deno.serve(async (req: Request) => {
     payload = parsed as Record<string, unknown>;
   }
 
-  // 1. GUARDADO MANUAL: SIN CAMBIOS FUNCIONALES.
+  // El alta se confirma en una sola transacción; el UUID procede del token verificado.
+  if (payload?.action === "onboarding_status" || payload?.action === "complete_onboarding") {
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!serviceKey) {
+      return Response.json({ error: "No se pudo preparar el guardado." }, { status: 500 });
+    }
+    const admin = createClient(supabaseUrl, serviceKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    if (payload.action === "onboarding_status") {
+      const { data, error } = await admin.rpc("get_onboarding_state", { p_user_id: user.id });
+      if (error) return Response.json({ error: "No se pudo consultar tu configuración." }, { status: 500 });
+      return Response.json({ onboarding: data });
+    }
+    let input;
+    try {
+      input = validateOnboarding(payload);
+    } catch (error) {
+      return Response.json({
+        error: error instanceof Error ? error.message : "Revisa los datos del perfil.",
+        ...(error instanceof NutritionCalculationError ? { code: error.code } : {}),
+      }, { status: error instanceof NutritionCalculationError ? 422 : 400 });
+    }
+    const { data, error } = await admin.rpc("complete_onboarding", { ...input, p_user_id: user.id });
+    if (error) {
+      return Response.json({ error: "No se pudieron guardar tus datos. Puedes volver a intentarlo." }, { status: 500 });
+    }
+    return Response.json({ onboarding: data });
+  }
+
+  // Las metas manuales se validan con los mismos límites y precisión de Kotlin.
   if (payload?.action === "save_manual") {
     let manualGoals;
 
@@ -137,6 +158,7 @@ Deno.serve(async (req: Request) => {
     const { data: savedGoal, error: saveError } = await supabase
       .rpc("save_manual_nutrition_goal", {
         p_goal_type: manualGoals.goalType,
+        p_activity_level: manualGoals.activityLevel,
         p_daily_calorie_target:
           manualGoals.dailyCalorieTarget,
         p_daily_protein_target_g:
@@ -355,10 +377,7 @@ Deno.serve(async (req: Request) => {
     : payload.goalType;
 
   if (
-    typeof activityLevel !== "string" ||
-    !activityLevels.includes(
-      activityLevel as typeof activityLevels[number],
-    )
+    !isActivityLevel(activityLevel)
   ) {
     return Response.json(
       {
@@ -372,10 +391,7 @@ Deno.serve(async (req: Request) => {
   }
 
   if (
-    typeof goalType !== "string" ||
-    !physicalGoals.includes(
-      goalType as typeof physicalGoals[number],
-    )
+    !isPhysicalGoal(goalType)
   ) {
     return Response.json(
       {
@@ -401,7 +417,7 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 5. CALCULAR CON LA FUNCIÓN EXISTENTE.
+  // Cálculo definitivo con las mismas reglas y redondeos de la vista previa Kotlin.
   let nutritionResult;
 
   try {
@@ -410,15 +426,16 @@ Deno.serve(async (req: Request) => {
       heightCm: heightCm!,
       sexForFormula: sexForFormula as "male" | "female",
       weightKg: weightKg!,
-      activityLevel: activityLevel as ActivityLevel,
-      goalType: goalType as PhysicalGoal,
+      activityLevel,
+      goalType,
     });
   } catch (error) {
     console.error("Error calculando metas:", error);
 
     return Response.json(
       {
-        error: "No se pudieron calcular las metas.",
+        error: error instanceof NutritionCalculationError ? error.message : "No se pudieron calcular las metas.",
+        ...(error instanceof NutritionCalculationError ? { code: error.code } : {}),
         ...(isSavingWeight
           ? { weightSaved: true, savedWeight }
           : {}),

@@ -1,233 +1,140 @@
-export type SexForFormula = "male" | "female";
+export const ACTIVITY_LEVELS = ["light", "high", "very_high"] as const;
+export const PHYSICAL_GOALS = ["gain_muscle", "lose_weight", "maintain_weight"] as const;
 
-export interface RestingEnergyInput {
+export type ActivityLevel = typeof ACTIVITY_LEVELS[number];
+export type PhysicalGoal = typeof PHYSICAL_GOALS[number];
+type SexForFormula = "male" | "female";
+
+export function isActivityLevel(value: unknown): value is ActivityLevel {
+  return typeof value === "string" && ACTIVITY_LEVELS.includes(value as ActivityLevel);
+}
+
+export function isPhysicalGoal(value: unknown): value is PhysicalGoal {
+  return typeof value === "string" && PHYSICAL_GOALS.includes(value as PhysicalGoal);
+}
+
+export interface AutomaticNutritionInput {
   weightKg: number;
   heightCm: number;
   ageYears: number;
   sexForFormula: SexForFormula;
+  activityLevel: ActivityLevel;
+  goalType: PhysicalGoal;
 }
 
-export function calculateRestingEnergy(
-  input: RestingEnergyInput,
-): number {
-  const {
-    weightKg,
-    heightCm,
-    ageYears,
-    sexForFormula,
-  } = input;
-
-  if (!Number.isFinite(weightKg) || weightKg <= 0) {
-    throw new Error("El peso debe ser mayor que 0.");
-  }
-
-  if (
-    !Number.isFinite(heightCm) ||
-    heightCm < 100 ||
-    heightCm > 250
-  ) {
-    throw new Error("La estatura debe estar entre 100 y 250 cm.");
-  }
-
-  if (
-    !Number.isInteger(ageYears) ||
-    ageYears < 18 ||
-    ageYears > 120
-  ) {
-    throw new Error("La edad debe estar entre 18 y 120 años.");
-  }
-
-  if (sexForFormula !== "male" && sexForFormula !== "female") {
-    throw new Error("Variante de fórmula no válida.");
-  }
-
-  const sexConstant = sexForFormula === "male" ? 5 : -161;
-
-  return (
-    10 * weightKg +
-    6.25 * heightCm -
-    5 * ageYears +
-    sexConstant
-  );
-}
-
-
-export type ActivityLevel =
-  | "sedentary"
-  | "light"
-  | "moderate"
-  | "high"
-  | "very_high";
-
-const ACTIVITY_FACTORS: Record<ActivityLevel, number> = {
-  sedentary: 1.2,
-  light: 1.375,
-  moderate: 1.55,
-  high: 1.725,
-  very_high: 1.9,
-};
-
-export function calculateDailyEnergy(
-  restingEnergyKcal: number,
-  activityLevel: ActivityLevel,
-): number {
-  if (
-    !Number.isFinite(restingEnergyKcal) ||
-    restingEnergyKcal <= 0
-  ) {
-    throw new Error("La energía en reposo debe ser mayor que 0.");
-  }
-
-  const factor = ACTIVITY_FACTORS[activityLevel];
-
-  if (factor === undefined) {
-    throw new Error("Nivel de actividad no válido.");
-  }
-
-  return restingEnergyKcal * factor;
-}
-
-export type PhysicalGoal =
-  | "gain_muscle"
-  | "lose_weight"
-  | "maintain_weight"
-  | "body_recomposition";
-
-const CALORIE_ADJUSTMENTS: Record<PhysicalGoal, number> = {
-  gain_muscle: 10,
-  lose_weight: -10,
-  maintain_weight: 0,
-  body_recomposition: 0,
-};
-
-export interface CalorieTargetResult {
+export interface AutomaticNutritionResult {
+  bmrKcal: number;
+  estimatedTdeeKcal: number;
   dailyCalorieTarget: number;
   calorieAdjustmentPct: number;
-}
-
-export function calculateCalorieTarget(
-  dailyEnergyKcal: number,
-  goalType: PhysicalGoal,
-): CalorieTargetResult {
-  if (
-    !Number.isFinite(dailyEnergyKcal) ||
-    dailyEnergyKcal <= 0
-  ) {
-    throw new Error("El gasto energético diario debe ser mayor que 0.");
-  }
-
-  const adjustmentPct = CALORIE_ADJUSTMENTS[goalType];
-
-  if (adjustmentPct === undefined) {
-    throw new Error("Objetivo físico no válido.");
-  }
-
-  const adjustedCalories =
-    dailyEnergyKcal * (1 + adjustmentPct / 100);
-
-  return {
-    dailyCalorieTarget: Math.round(adjustedCalories),
-    calorieAdjustmentPct: adjustmentPct,
-  };
-}
-
-
-export interface MacroTargetsResult {
+  calculationWeightKg: number;
   dailyProteinTargetG: number;
   dailyCarbsTargetG: number;
   dailyFatTargetG: number;
 }
 
-export function calculateMacroTargets(
-  dailyCalorieTarget: number,
-  weightKg: number,
-): MacroTargetsResult {
-  if (
-    !Number.isInteger(dailyCalorieTarget) ||
-    dailyCalorieTarget <= 0
-  ) {
-    throw new Error("La meta calórica debe ser un entero positivo.");
+export type NutritionIssue =
+  | "AGE_OUT_OF_RANGE" | "HEIGHT_OUT_OF_RANGE" | "WEIGHT_OUT_OF_RANGE"
+  | "INVALID_SEX" | "INVALID_ACTIVITY" | "INVALID_GOAL" | "NON_POSITIVE_BMR"
+  | "CALORIES_OUT_OF_RANGE" | "MACROS_EXCEED_CALORIE_TARGET" | "INCONSISTENT_MACRO_ENERGY";
+
+export class NutritionCalculationError extends Error {
+  constructor(public readonly code: NutritionIssue, message: string) {
+    super(message);
+    this.name = "NutritionCalculationError";
+  }
+}
+
+// Los factores se expresan en milésimas y la proteína en décimas de g/kg.
+// Coinciden con OnboardingNutritionConfig de Android.
+const ACTIVITY_FACTORS: Record<ActivityLevel, bigint> = {
+  light: 1375n, high: 1500n, very_high: 1900n,
+};
+const CALORIE_ADJUSTMENTS: Record<PhysicalGoal, number> = {
+  gain_muscle: 10, lose_weight: -15, maintain_weight: 0,
+};
+const PROTEIN_FACTORS: Record<ActivityLevel, Record<PhysicalGoal, bigint>> = {
+  light: { maintain_weight: 14n, lose_weight: 16n, gain_muscle: 16n },
+  high: { maintain_weight: 18n, lose_weight: 20n, gain_muscle: 18n },
+  very_high: { maintain_weight: 20n, lose_weight: 22n, gain_muscle: 20n },
+};
+
+function hasDecimalPlaces(value: number, places: number): boolean {
+  return new RegExp("^\\d+(?:\\.\\d{1," + places + "})?$").test(String(value));
+}
+
+function toFixedInteger(value: number, places: number): bigint {
+  const [whole, fraction = ""] = String(value).split(".");
+  return BigInt(whole) * 10n ** BigInt(places) + BigInt(fraction.padEnd(places, "0"));
+}
+
+// HALF_UP para cantidades no negativas; evita los errores binarios de Math.round(x * 100).
+function roundPositive(numerator: bigint, denominator: bigint): bigint {
+  return (numerator * 2n + denominator) / (denominator * 2n);
+}
+
+/** Cálculo definitivo, sin acceso a red ni base de datos. Los registros se guardan en el handler. */
+export function calculateAutomaticNutritionGoals(input: AutomaticNutritionInput): AutomaticNutritionResult {
+  if (!Number.isInteger(input.ageYears) || input.ageYears < 19 || input.ageYears > 78) {
+    throw new NutritionCalculationError("AGE_OUT_OF_RANGE", "El cálculo automático requiere una edad entre 19 y 78 años.");
+  }
+  if (!Number.isFinite(input.heightCm) || input.heightCm < 100 || input.heightCm > 250 ||
+      !hasDecimalPlaces(input.heightCm, 1)) {
+    throw new NutritionCalculationError("HEIGHT_OUT_OF_RANGE", "La estatura debe estar entre 100 y 250 cm, con hasta un decimal.");
+  }
+  if (!Number.isFinite(input.weightKg) || input.weightKg < 30 || input.weightKg > 300 ||
+      !hasDecimalPlaces(input.weightKg, 2)) {
+    throw new NutritionCalculationError("WEIGHT_OUT_OF_RANGE", "El cálculo automático requiere entre 30 y 300 kg, con hasta dos decimales.");
+  }
+  if (input.sexForFormula !== "male" && input.sexForFormula !== "female") {
+    throw new NutritionCalculationError("INVALID_SEX", "Variante de fórmula no válida.");
+  }
+  if (!isActivityLevel(input.activityLevel)) {
+    throw new NutritionCalculationError("INVALID_ACTIVITY", "Nivel de actividad no válido.");
+  }
+  if (!isPhysicalGoal(input.goalType)) {
+    throw new NutritionCalculationError("INVALID_GOAL", "Objetivo físico no válido.");
   }
 
-  if (!Number.isFinite(weightKg) || weightKg <= 0) {
-    throw new Error("El peso debe ser mayor que 0.");
+  const weightHundredths = toFixedInteger(input.weightKg, 2);
+  const heightTenths = toFixedInteger(input.heightCm, 1);
+  // Mifflin–St Jeor en milésimas de kcal. Se preserva la décima de cm admitida por PostgreSQL.
+  const bmrThousandths = weightHundredths * 100n + heightTenths * 625n -
+    BigInt(input.ageYears) * 5000n + (input.sexForFormula === "male" ? 5000n : -161000n);
+  if (bmrThousandths <= 0n) {
+    throw new NutritionCalculationError("NON_POSITIVE_BMR", "No se obtuvo una energía basal positiva.");
   }
 
-  // 1. Proteínas: 1,8 gramos por kg.
-  const proteinG = weightKg * 1.8;
-  const proteinKcal = proteinG * 4;
-
-  // 2. Grasas: 25% de las calorías objetivo.
-  const fatKcal = dailyCalorieTarget * 0.25;
-  const fatG = fatKcal / 9;
-
-  // 3. Carbohidratos: calorías restantes.
-  const carbsKcal =
-    dailyCalorieTarget - proteinKcal - fatKcal;
-
-  if (carbsKcal < 0) {
-    throw new Error(
-      "La meta calórica es insuficiente para estas proporciones.",
-    );
+  // Milésimas de BMR × milésimas del factor = millonésimas de TDEE.
+  const tdeeMillionths = bmrThousandths * ACTIVITY_FACTORS[input.activityLevel];
+  const adjustment = CALORIE_ADJUSTMENTS[input.goalType];
+  const target = roundPositive(tdeeMillionths * BigInt(100 + adjustment), 100000000n);
+  if (target < 1500n || target > 5000n) {
+    throw new NutritionCalculationError("CALORIES_OUT_OF_RANGE", "La estimación queda fuera del rango automático de 1500 a 5000 kcal. Puedes elegir Manual.");
   }
 
-  const carbsG = carbsKcal / 4;
-
-  // Redondear a un decimal para guardar en NUMERIC(7,1).
-  const round1 = (value: number): number =>
-    Math.round(value * 10) / 10;
+  // La proteína se redondea primero a centésimas, igual que en Kotlin.
+  const proteinHundredths = roundPositive(weightHundredths * PROTEIN_FACTORS[input.activityLevel][input.goalType], 10n);
+  const fatEnergyHundredths = target * 30n;
+  const carbsEnergyHundredths = target * 100n - proteinHundredths * 4n - fatEnergyHundredths;
+  if (carbsEnergyHundredths < 0n) {
+    throw new NutritionCalculationError("MACROS_EXCEED_CALORIE_TARGET", "Las proteínas y grasas superan las calorías estimadas.");
+  }
+  const carbsHundredths = roundPositive(carbsEnergyHundredths, 4n);
+  const fatHundredths = roundPositive(fatEnergyHundredths, 9n);
+  const errorHundredths = proteinHundredths * 4n + carbsHundredths * 4n + fatHundredths * 9n - target * 100n;
+  if (errorHundredths < -9n || errorHundredths > 9n) {
+    throw new NutritionCalculationError("INCONSISTENT_MACRO_ENERGY", "No se pudo obtener un reparto energético consistente.");
+  }
 
   return {
-    dailyProteinTargetG: round1(proteinG),
-    dailyCarbsTargetG: round1(carbsG),
-    dailyFatTargetG: round1(fatG),
-  };
-}
-
-
-export interface AutomaticNutritionInput
-  extends RestingEnergyInput {
-  activityLevel: ActivityLevel;
-  goalType: PhysicalGoal;
-}
-
-export interface AutomaticNutritionResult
-  extends MacroTargetsResult {
-  estimatedTdeeKcal: number;
-  dailyCalorieTarget: number;
-  calorieAdjustmentPct: number;
-  calculationWeightKg: number;
-}
-
-export function calculateAutomaticNutritionGoals(
-  input: AutomaticNutritionInput,
-): AutomaticNutritionResult {
-  // 1. Calcular energía en reposo.
-  const restingEnergy = calculateRestingEnergy(input);
-
-  // 2. Aplicar el factor de actividad.
-  const dailyEnergy = calculateDailyEnergy(
-    restingEnergy,
-    input.activityLevel,
-  );
-
-  // 3. Ajustar calorías según el objetivo.
-  const calorieResult = calculateCalorieTarget(
-    dailyEnergy,
-    input.goalType,
-  );
-
-  // 4. Calcular macronutrientes.
-  const macroResult = calculateMacroTargets(
-    calorieResult.dailyCalorieTarget,
-    input.weightKg,
-  );
-
-  // 5. Reunir los resultados.
-  return {
-    ...macroResult,
-    ...calorieResult,
-    estimatedTdeeKcal: Math.round(dailyEnergy * 10) / 10,
+    bmrKcal: Number(bmrThousandths) / 1000,
+    estimatedTdeeKcal: Number(tdeeMillionths) / 1000000,
+    dailyCalorieTarget: Number(target),
+    calorieAdjustmentPct: adjustment,
     calculationWeightKg: input.weightKg,
+    dailyProteinTargetG: Number(proteinHundredths) / 100,
+    dailyCarbsTargetG: Number(carbsHundredths) / 100,
+    dailyFatTargetG: Number(fatHundredths) / 100,
   };
 }
