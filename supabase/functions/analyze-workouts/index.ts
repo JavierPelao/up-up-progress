@@ -1,8 +1,7 @@
+import { createClient } from "@supabase/supabase-js";
 
-import { createClient } from "npm:@supabase/supabase-js@2";
-
-const DAILY_LIMIT = 10;
-const HISTORY_DAYS = 30;
+const LIMITE_DIARIO = 10;
+const DIAS_HISTORIAL = 30;
 
 type TrainingSet = {
   set_number: number;
@@ -107,24 +106,26 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
 }
 
-function formatKg(value: number): string {
-  return `${value.toLocaleString("es-CL", {
-    maximumFractionDigits: 2,
-  })} kg`;
+function formatearKilos(value: number): string {
+  return `${
+    value.toLocaleString("es-CL", {
+      maximumFractionDigits: 2,
+    })
+  } kg`;
 }
 
-function signedKg(value: number): string {
+function formatearVariacionKilos(value: number): string {
   const sign = value > 0 ? "+" : "";
-  return `${sign}${formatKg(value)}`;
+  return `${sign}${formatearKilos(value)}`;
 }
 
-function getNextUtcMidnight(): string {
+function obtenerProximoReinicioUTC(): string {
   const next = new Date();
   next.setUTCHours(24, 0, 0, 0);
   return next.toISOString();
 }
 
-function buildTrends(
+function calcularTendencias(
   sessions: TrainingSession[],
 ): ExerciseTrend[] {
   const records: SessionRecord[] = [];
@@ -215,22 +216,20 @@ function buildTrends(
         max_weight_kg: item.max_weight_kg,
         reps_at_max_weight: item.reps_at_max_weight,
       })),
-      total_weight_change_kg:
-        ordered.length >= 2
-          ? Number(
-              (
-                last.max_weight_kg -
-                first.max_weight_kg
-              ).toFixed(2),
-            )
-          : null,
+      total_weight_change_kg: ordered.length >= 2
+        ? Number(
+          (
+            last.max_weight_kg -
+            first.max_weight_kg
+          ).toFixed(2),
+        )
+        : null,
       consecutive_weight_changes_kg: changes,
     };
   });
 }
 
-
-function buildFactualSummary(
+function generarResumenEntrenamiento(
   trends: ExerciseTrend[],
 ): string {
   return trends.slice(0, 3).map((trend) => {
@@ -240,16 +239,18 @@ function buildFactualSummary(
     if (trend.session_count === 1) {
       return (
         `${trend.exercise}: una sesión registrada con ` +
-        `${formatKg(first.max_weight_kg)} de carga máxima. ` +
+        `${formatearKilos(first.max_weight_kg)} de carga máxima. ` +
         `Aún no hay suficientes sesiones para establecer una tendencia.`
       );
     }
 
     return (
       `${trend.exercise}: ${trend.session_count} sesiones; ` +
-      `carga máxima de ${formatKg(first.max_weight_kg)} a ` +
-      `${formatKg(last.max_weight_kg)} ` +
-      `(variación ${signedKg(trend.total_weight_change_kg ?? 0)}). ` +
+      `carga máxima de ${formatearKilos(first.max_weight_kg)} a ` +
+      `${formatearKilos(last.max_weight_kg)} ` +
+      `(variación ${
+        formatearVariacionKilos(trend.total_weight_change_kg ?? 0)
+      }). ` +
       `Repeticiones en la serie de mayor carga: ` +
       `${first.reps_at_max_weight} al inicio y ` +
       `${last.reps_at_max_weight} al final.`
@@ -257,28 +258,29 @@ function buildFactualSummary(
   }).join(" ");
 }
 
-
 // El backend hace los cálculos; la IA solo interpreta evidencia.
-function round2(n: number): number {
+function redondearDosDecimales(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-function numericOrNull(value: number | string | null | undefined): number | null {
+function numeroONulo(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined || value === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-const NUTRIENT_FIELDS: Record<NutritionMetric, keyof FoodEntry> = {
+const CAMPOS_NUTRICIONALES: Record<NutritionMetric, keyof FoodEntry> = {
   calories_kcal: "energy_kcal_100_snapshot",
   protein_g: "protein_g_100_snapshot",
   carbs_g: "carbs_g_100_snapshot",
   fat_g: "fat_g_100_snapshot",
 };
 
-const NUTRIENT_KEYS = Object.keys(NUTRIENT_FIELDS) as NutritionMetric[];
+const CLAVES_NUTRICIONALES = Object.keys(
+  CAMPOS_NUTRICIONALES,
+) as NutritionMetric[];
 
-function buildNutritionSummary(entries: FoodEntry[]): NutritionSummary {
+function generarResumenNutricional(entries: FoodEntry[]): NutritionSummary {
   // 'Completo' aquí solo significa que todos los alimentos REGISTRADOS
   // tienen valores para ese nutriente, NO que el usuario registró todo lo comido.
   type DayAccumulator = {
@@ -300,12 +302,12 @@ function buildNutritionSummary(entries: FoodEntry[]): NutritionSummary {
       },
     };
     day.entries++;
-    const quantity = numericOrNull(entry.quantity);
+    const quantity = numeroONulo(entry.quantity);
     const validQuantity = quantity !== null && quantity > 0 &&
       (entry.unit === "g" || entry.unit === "ml");
 
-    for (const metric of NUTRIENT_KEYS) {
-      const per100 = numericOrNull(entry[NUTRIENT_FIELDS[metric]]);
+    for (const metric of CLAVES_NUTRICIONALES) {
+      const per100 = numeroONulo(entry[CAMPOS_NUTRICIONALES[metric]]);
       if (!validQuantity || per100 === null) {
         day.validSnapshots[metric] = false;
       } else {
@@ -321,22 +323,28 @@ function buildNutritionSummary(entries: FoodEntry[]): NutritionSummary {
       date,
       entries: item.entries,
       calories_kcal: item.validSnapshots.calories_kcal
-        ? round2(item.totals.calories_kcal) : null,
+        ? redondearDosDecimales(item.totals.calories_kcal)
+        : null,
       protein_g: item.validSnapshots.protein_g
-        ? round2(item.totals.protein_g) : null,
+        ? redondearDosDecimales(item.totals.protein_g)
+        : null,
       carbs_g: item.validSnapshots.carbs_g
-        ? round2(item.totals.carbs_g) : null,
+        ? redondearDosDecimales(item.totals.carbs_g)
+        : null,
       fat_g: item.validSnapshots.fat_g
-        ? round2(item.totals.fat_g) : null,
+        ? redondearDosDecimales(item.totals.fat_g)
+        : null,
     }));
 
   const averages = {} as NutritionSummary["average_per_day_with_records"];
-  for (const metric of NUTRIENT_KEYS) {
+  for (const metric of CLAVES_NUTRICIONALES) {
     const validDays = days.filter((day) => day[metric] !== null);
     // Promedio solo de los días con datos nutricionales utilizables.
     averages[metric] = validDays.length > 0
-      ? round2(validDays.reduce((sum, day) => sum + (day[metric] ?? 0), 0) /
-        validDays.length)
+      ? redondearDosDecimales(
+        validDays.reduce((sum, day) => sum + (day[metric] ?? 0), 0) /
+          validDays.length,
+      )
       : null;
   }
 
@@ -354,10 +362,10 @@ function buildNutritionSummary(entries: FoodEntry[]): NutritionSummary {
   };
 }
 
-function buildWeightTrend(logs: WeightLog[]): WeightTrend {
+function calcularTendenciaPeso(logs: WeightLog[]): WeightTrend {
   const valid = logs.map((log) => ({
     date: log.measured_on,
-    kg: numericOrNull(log.weight_kg),
+    kg: numeroONulo(log.weight_kg),
   })).filter((log): log is { date: string; kg: number } =>
     log.kg !== null && log.kg > 0
   ).sort((a, b) => a.date.localeCompare(b.date));
@@ -370,11 +378,13 @@ function buildWeightTrend(logs: WeightLog[]): WeightTrend {
     first_kg: first?.kg ?? null,
     last_date: last?.date ?? null,
     last_kg: last?.kg ?? null,
-    change_kg: valid.length >= 2 ? round2(last.kg - first.kg) : null,
+    change_kg: valid.length >= 2
+      ? redondearDosDecimales(last.kg - first.kg)
+      : null,
   };
 }
 
-function buildCombinedSummary(
+function generarResumenCompleto(
   goal: GoalRecord | null,
   weight: WeightTrend,
   nutrition: NutritionSummary,
@@ -387,32 +397,37 @@ function buildCombinedSummary(
   };
   const parts: string[] = [];
   if (goal) {
-    parts.push(`Objetivo vigente: ${goalNames[goal.goal_type] ?? goal.goal_type}.`);
+    parts.push(
+      `Objetivo vigente: ${goalNames[goal.goal_type] ?? goal.goal_type}.`,
+    );
   }
   if (weight.measurements >= 2 && weight.change_kg !== null) {
     parts.push(
       `Peso: ${weight.measurements} mediciones; ` +
-      `${formatKg(weight.first_kg!)} (${weight.first_date}) a ` +
-      `${formatKg(weight.last_kg!)} (${weight.last_date}), ` +
-      `variación ${signedKg(weight.change_kg)}. ` +
-      `El peso por sí solo no permite inferir cambios de músculo o grasa.`,
+        `${formatearKilos(weight.first_kg!)} (${weight.first_date}) a ` +
+        `${formatearKilos(weight.last_kg!)} (${weight.last_date}), ` +
+        `variación ${formatearVariacionKilos(weight.change_kg)}. ` +
+        `El peso por sí solo no permite inferir cambios de músculo o grasa.`,
     );
   } else if (weight.measurements === 1) {
-    parts.push(`Peso: una medición de ${formatKg(weight.last_kg!)}; ` +
-      "aún no es posible establecer una tendencia.");
+    parts.push(
+      `Peso: una medición de ${formatearKilos(weight.last_kg!)}; ` +
+        "aún no es posible establecer una tendencia.",
+    );
   }
   if (nutrition.days_with_records > 0) {
     const average = nutrition.average_per_day_with_records.calories_kcal;
     parts.push(
       `Alimentación: ${nutrition.entries_count} registros de alimentación en ` +
-      `${nutrition.days_with_records} días con registros. ` +
-      (average === null ? "No hay datos calóricos completos de los productos registrados. " :
-        `Promedio de calorías registradas en días con datos utilizables: ${average} kcal. `) +
-      "Es un registro parcial posible, no una estimación de todo lo consumido.",
+        `${nutrition.days_with_records} días con registros. ` +
+        (average === null
+          ? "No hay datos calóricos completos de los productos registrados. "
+          : `Promedio de calorías registradas en días con datos utilizables: ${average} kcal. `) +
+        "Es un registro parcial posible, no una estimación de todo lo consumido.",
     );
   }
-  if (trends.length > 0) parts.push(buildFactualSummary(trends));
-  
+  if (trends.length > 0) parts.push(generarResumenEntrenamiento(trends));
+
   let result = "";
 
   for (const part of parts) {
@@ -426,24 +441,19 @@ function buildCombinedSummary(
   }
 
   return result;
-
 }
 
-
-const ANALYSIS_SYSTEM_PROMPT =
+const INSTRUCCIONES_ANALISIS_IA =
   "Eres un asistente de análisis de entrenamiento y nutrición " +
   "de una aplicación de seguimiento físico. " +
   "Responde en español de Chile con entre 1 y 3 sugerencias " +
   "concretas, prudentes y personalizadas. " +
-
   "Cada sugerencia debe estar fundamentada en al menos un dato " +
   "disponible del usuario. Evita consejos genéricos que podrían " +
   "aplicarse a cualquier persona. " +
-
   "Analiza conjuntamente el objetivo vigente, las tendencias " +
   "de entrenamiento, las mediciones de peso corporal y los " +
   "registros de alimentación, cuando existan. " +
-
   "Prioriza las observaciones según su importancia. " +
   "Si aparece una variación de peso llamativa respecto al " +
   "intervalo entre mediciones, recomienda verificar fechas, " +
@@ -451,50 +461,41 @@ const ANALYSIS_SYSTEM_PROMPT =
   "como progreso. Si el cambio es real o persiste, puede ser " +
   "apropiado consultar a un profesional de salud. " +
   "No diagnostiques ni atribuyas causas sin evidencia. " +
-
   "Al analizar entrenamiento, considera conjuntamente las " +
   "cargas, repeticiones y cantidad de sesiones. " +
   "No interpretes un aumento pequeño de carga como prueba " +
   "de ganancia muscular. No asegures que la progresión continuará. " +
-
   "No presupongas que el usuario no realiza cardio, no descansa " +
   "adecuadamente o no practica otras actividades simplemente " +
   "porque no aparecen registradas. " +
   "No recomiendes aumentar frecuencia, volumen o intensidad " +
   "si los datos no justifican esa modificación. " +
-
   "En nutrición, distingue siempre entre alimentos registrados " +
   "y alimentación total. Un día con registros no demuestra " +
   "que el usuario haya registrado todas sus comidas. " +
   "Una meta calórica no equivale a calorías consumidas. " +
   "No afirmes que existe déficit, superávit o cumplimiento " +
   "de objetivos nutricionales a partir de registros parciales. " +
-
   "Los promedios nutricionales corresponden solamente a los " +
   "días con registros utilizables. No los presentes como " +
   "promedios de todos los días del período. " +
   "No compares registros históricos con una meta actual " +
   "suponiendo que esa meta estuvo vigente anteriormente. " +
-
   "El backend ya realizó los cálculos numéricos. " +
   "No los recalcules ni inventes cifras o datos ausentes. " +
   "No infieras pérdida de grasa, aumento de músculo, lesiones, " +
   "fatiga, recuperación o calidad técnica sin evidencia. " +
-
   "Si los registros son insuficientes o contradictorios, " +
   "reconócelo y propone una forma concreta de mejorar " +
   "el seguimiento. " +
-
   "No generes rutinas completas, no hagas diagnósticos y " +
   "no propongas restricciones calóricas extremas. " +
   "Las sugerencias son opcionales y el usuario decide si " +
   "las aplica. Nunca afirmes que modificaste sus registros, " +
   "objetivos o rutinas. " +
-
   "Devuelve únicamente las sugerencias solicitadas por el " +
   "esquema JSON. Cada sugerencia debe tener como máximo " +
   "250 caracteres y expresar una idea principal.";
-
 
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
@@ -553,26 +554,24 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-
   // Fechas UTC: 30 fechas de calendario contando el día de hoy.
   const today = new Date();
   const since = new Date(today);
-  since.setUTCDate(since.getUTCDate() - (HISTORY_DAYS - 1));
+  since.setUTCDate(since.getUTCDate() - (DIAS_HISTORIAL - 1));
   const sinceDate = since.toISOString().slice(0, 10);
   const todayDate = today.toISOString().slice(0, 10);
 
   // Consultar el contexto personal del usuario autenticado.
-  const [profileResult, goalResult, weightResult] =
-    await Promise.all([
-      supabase
-        .from("profiles")
-        .select("age_years, height_cm, sex_for_formula")
-        .eq("user_id", user.id)
-        .maybeSingle(),
+  const [profileResult, goalResult, weightResult] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("age_years, height_cm, sex_for_formula")
+      .eq("user_id", user.id)
+      .maybeSingle(),
 
-      supabase
-        .from("user_goals")
-        .select(`
+    supabase
+      .from("user_goals")
+      .select(`
           goal_type,
           daily_calorie_target,
           daily_protein_target_g,
@@ -580,22 +579,22 @@ Deno.serve(async (req: Request) => {
           daily_fat_target_g,
           effective_at
         `)
-        .eq("user_id", user.id)
-        .lte("effective_at", new Date().toISOString())
-        .order("effective_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+      .eq("user_id", user.id)
+      .lte("effective_at", new Date().toISOString())
+      .order("effective_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
 
-      supabase
-        .from("body_weight_logs")
-        .select("measured_on, weight_kg")
-        .eq("user_id", user.id)
-        .gte("measured_on", sinceDate)
-        .lte("measured_on", todayDate)
-        .order("measured_on", { ascending: true })
-        .limit(30),
-    ]);
+    supabase
+      .from("body_weight_logs")
+      .select("measured_on, weight_kg")
+      .eq("user_id", user.id)
+      .gte("measured_on", sinceDate)
+      .lte("measured_on", todayDate)
+      .order("measured_on", { ascending: true })
+      .limit(30),
+  ]);
 
   if (
     profileResult.error ||
@@ -642,15 +641,23 @@ Deno.serve(async (req: Request) => {
       .range(offset, offset + PAGE_SIZE - 1);
 
     if (foodError) {
-      console.error("Error consultando alimentación:", foodError.code, foodError.message);
-      return json({ error: "No se pudo consultar la alimentación", code: "FOOD_QUERY_ERROR" }, 500);
+      console.error(
+        "Error consultando alimentación:",
+        foodError.code,
+        foodError.message,
+      );
+      return json({
+        error: "No se pudo consultar la alimentación",
+        code: "FOOD_QUERY_ERROR",
+      }, 500);
     }
     nutritionRecords.push(...(page ?? []) as FoodEntry[]);
     if ((page ?? []).length < PAGE_SIZE) break;
   }
   if (nutritionRecords.length >= MAX_FOOD_ENTRIES) {
     return json({
-      error: "El historial de alimentación supera el máximo analizable de 5000 registros",
+      error:
+        "El historial de alimentación supera el máximo analizable de 5000 registros",
       code: "FOOD_HISTORY_TOO_LARGE",
     }, 422);
   }
@@ -693,16 +700,18 @@ Deno.serve(async (req: Request) => {
   }
 
   const sessions = (data ?? []) as TrainingSession[];
-  const trends = buildTrends(sessions);
+  const trends = calcularTendencias(sessions);
 
-  const resetAt = getNextUtcMidnight();
-  const nutritionSummary = buildNutritionSummary(nutritionRecords);
-  const weightTrend = buildWeightTrend(weightLogs);
+  const resetAt = obtenerProximoReinicioUTC();
+  const nutritionSummary = generarResumenNutricional(nutritionRecords);
+  const weightTrend = calcularTendenciaPeso(weightLogs);
 
   // Sin observaciones suficientes no se gasta la cuota de Groq.
   // El perfil y la meta, por sí solos, no acreditan progreso.
-  if (trends.length === 0 && nutritionRecords.length === 0 &&
-      weightTrend.measurements < 2) {
+  if (
+    trends.length === 0 && nutritionRecords.length === 0 &&
+    weightTrend.measurements < 2
+  ) {
     return json({
       ok: true,
       status: "no_data",
@@ -710,10 +719,12 @@ Deno.serve(async (req: Request) => {
       test_mode: false,
       summary: "Todavía no hay suficientes registros de entrenamiento, " +
         "alimentación o evolución del peso para analizar tu progreso.",
-      suggestions: ["Registra entrenamientos, alimentos o al menos dos " +
-        "mediciones de peso para obtener sugerencias personalizadas."],
+      suggestions: [
+        "Registra entrenamientos, alimentos o al menos dos " +
+        "mediciones de peso para obtener sugerencias personalizadas.",
+      ],
       quota: {
-        limit: DAILY_LIMIT,
+        limit: LIMITE_DIARIO,
         remaining: null,
         resets_at: resetAt,
       },
@@ -732,18 +743,23 @@ Deno.serve(async (req: Request) => {
     .map((trend) => ({
       ...trend,
       sessions: trend.sessions.slice(-8),
-      consecutive_weight_changes_kg:
-        trend.consecutive_weight_changes_kg.slice(-7),
+      consecutive_weight_changes_kg: trend.consecutive_weight_changes_kg.slice(
+        -7,
+      ),
     }));
 
-  const summary = buildCombinedSummary(
-    currentGoal, weightTrend, nutritionSummary, trends,
+  const summary = generarResumenCompleto(
+    currentGoal,
+    weightTrend,
+    nutritionSummary,
+    trends,
   );
 
   // Consumir una solicitud ANTES de llamar a Groq.
   // Esta función SQL impide superar el límite diario.
-  const { data: remaining, error: quotaError } =
-    await supabase.rpc("claim_workout_analysis_slot");
+  const { data: remaining, error: quotaError } = await supabase.rpc(
+    "claim_workout_analysis_slot",
+  );
 
   if (quotaError || typeof remaining !== "number") {
     console.error(
@@ -763,11 +779,10 @@ Deno.serve(async (req: Request) => {
   if (remaining < 0) {
     return json(
       {
-        error:
-          "Alcanzaste el máximo de 10 análisis diarios",
+        error: "Alcanzaste el máximo de 10 análisis diarios",
         code: "DAILY_LIMIT_REACHED",
         quota: {
-          limit: DAILY_LIMIT,
+          limit: LIMITE_DIARIO,
           remaining: 0,
           resets_at: resetAt,
         },
@@ -795,12 +810,12 @@ Deno.serve(async (req: Request) => {
           messages: [
             {
               role: "system",
-              content: ANALYSIS_SYSTEM_PROMPT,
+              content: INSTRUCCIONES_ANALISIS_IA,
             },
             {
               role: "user",
               content: JSON.stringify({
-                period_days: HISTORY_DAYS,
+                period_days: DIAS_HISTORIAL,
                 profile: profile ?? null,
                 current_goal: currentGoal,
                 weight_trend: weightTrend,
@@ -838,14 +853,12 @@ Deno.serve(async (req: Request) => {
 
       return json(
         {
-          error:
-            groqResponse.status === 429
-              ? "Se alcanzó el límite del proveedor de IA"
-              : "No se pudo generar el análisis",
-          code:
-            groqResponse.status === 429
-              ? "GROQ_RATE_LIMIT"
-              : "AI_PROVIDER_ERROR",
+          error: groqResponse.status === 429
+            ? "Se alcanzó el límite del proveedor de IA"
+            : "No se pudo generar el análisis",
+          code: groqResponse.status === 429
+            ? "GROQ_RATE_LIMIT"
+            : "AI_PROVIDER_ERROR",
         },
         groqResponse.status === 429 ? 429 : 502,
       );
@@ -903,7 +916,7 @@ Deno.serve(async (req: Request) => {
       summary: summary,
       suggestions,
       quota: {
-        limit: DAILY_LIMIT,
+        limit: LIMITE_DIARIO,
         remaining,
         resets_at: resetAt,
       },
@@ -911,9 +924,7 @@ Deno.serve(async (req: Request) => {
   } catch (error) {
     console.error(
       "Error durante el análisis:",
-      error instanceof Error
-        ? error.message
-        : "Error desconocido",
+      error instanceof Error ? error.message : "Error desconocido",
     );
 
     return json(
