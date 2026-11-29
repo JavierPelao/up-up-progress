@@ -1,146 +1,112 @@
-
 import { createClient } from "@supabase/supabase-js";
 
-Deno.serve(async (req: Request) => {
-  // 1. Solo permitimos solicitudes GET.
-  if (req.method !== "GET") {
-    return Response.json(
-      { error: "Método no permitido" },
-      { status: 405 },
-    );
+function responderError(mensaje: string, estado: number): Response {
+  return Response.json({ error: mensaje }, { status: estado });
+}
+
+Deno.serve(async (solicitud: Request) => {
+  if (solicitud.method !== "GET") {
+    return responderError("Método no permitido", 405);
   }
 
-  // 2. Obtener y validar el código de barras.
-  const barcode = new URL(req.url).searchParams.get("barcode");
+  // Validar el código de barras.
+  const codigoBarras = new URL(solicitud.url).searchParams.get("barcode");
 
-  if (!barcode || !/^\d{8,14}$/.test(barcode)) {
-    return Response.json(
-      { error: "Código de barras inválido" },
-      { status: 400 },
-    );
+  if (!codigoBarras || !/^\d{8,14}$/.test(codigoBarras)) {
+    return responderError("Código de barras inválido", 400);
   }
 
-  // 3. Comprobar que se envió un token.
-  const authHeader = req.headers.get("Authorization");
+  // Autenticar al usuario y respetar las políticas RLS.
+  const token = solicitud.headers.get("Authorization");
 
-  if (!authHeader?.startsWith("Bearer ")) {
-    return Response.json(
-      { error: "Autenticación requerida" },
-      { status: 401 },
-    );
+  if (!token?.startsWith("Bearer ")) {
+    return responderError("Autenticación requerida", 401);
   }
 
-  // 4. Crear el cliente Supabase con el token del usuario.
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_ANON_KEY")!,
-    {
-      global: {
-        headers: {
-          Authorization: authHeader,
-        },
-      },
-    },
+    { global: { headers: { Authorization: token } } },
   );
 
-  // 5. Verificar la identidad del usuario.
   const {
-    data: { user },
-    error: authError,
+    data: { user: usuario },
+    error: errorAutenticacion,
   } = await supabase.auth.getUser();
 
-  if (authError || !user) {
-    return Response.json(
-      { error: "Sesión inválida o expirada" },
-      { status: 401 },
-    );
+  if (errorAutenticacion || !usuario) {
+    return responderError("Sesión inválida o expirada", 401);
   }
 
-// Buscar primero el producto en nuestra base de datos.
-const { data: localProduct, error: localError } = await supabase
-  .from("food_products")
-  .select("*")
-  .eq("barcode", barcode)
-  .maybeSingle();
+  // Buscar primero en el catálogo local.
+  const { data: productoLocal, error: errorLocal } = await supabase
+    .from("food_products")
+    .select("*")
+    .eq("barcode", codigoBarras)
+    .maybeSingle();
 
-if (localError) {
-  return Response.json(
-    { error: "Error al consultar el catálogo local" },
-    { status: 500 },
-  );
-}
+  if (errorLocal) {
+    return responderError("Error al consultar el catálogo local", 500);
+  }
 
-if (localProduct) {
-  return Response.json({
-    source: "local",
-    barcode: localProduct.barcode,
-    name: localProduct.name,
-    brand: localProduct.brand,
-    nutrition_basis: localProduct.nutrition_basis,
-    energy_kcal_100: localProduct.energy_kcal_100,
-    protein_g_100: localProduct.protein_g_100,
-    carbs_g_100: localProduct.carbs_g_100,
-    fat_g_100: localProduct.fat_g_100,
-  });
-}
+  if (productoLocal) {
+    return Response.json({
+      source: "local",
+      barcode: productoLocal.barcode,
+      name: productoLocal.name,
+      brand: productoLocal.brand,
+      nutrition_basis: productoLocal.nutrition_basis,
+      energy_kcal_100: productoLocal.energy_kcal_100,
+      protein_g_100: productoLocal.protein_g_100,
+      carbs_g_100: productoLocal.carbs_g_100,
+      fat_g_100: productoLocal.fat_g_100,
+    });
+  }
 
-  // 6. Preparar la consulta a Open Food Facts.
+  // Consultar Open Food Facts si el producto no existe localmente.
   const url =
-    `https://world.openfoodfacts.org/api/v2/product/${barcode}.json` +
+    `https://world.openfoodfacts.org/api/v2/product/${codigoBarras}.json` +
     "?fields=code,product_name,brands,nutriments,nutrition_data_per";
 
   try {
-    const response = await fetch(url, {
+    const respuesta = await fetch(url, {
       headers: {
         "User-Agent":
           "UpUpProgress/0.1 (https://github.com/JavierPelao/up-up-progress)",
       },
     });
 
-    if (!response.ok) {
-      return Response.json(
-        { error: "No se pudo consultar Open Food Facts" },
-        { status: 502 },
-      );
+    if (!respuesta.ok) {
+      return responderError("No se pudo consultar Open Food Facts", 502);
     }
 
-    const data = await response.json();
+    const datos = await respuesta.json();
 
-    if (data.status !== 1 || !data.product) {
-      return Response.json(
-        { error: "Producto no encontrado" },
-        { status: 404 },
-      );
+    if (datos.status !== 1 || !datos.product) {
+      return responderError("Producto no encontrado", 404);
     }
 
-    // 7. Extraer los campos nutricionales.
-    const product = data.product;
-    const nutrients = product.nutriments ?? {};
+    const producto = datos.product;
+    const nutrientes = producto.nutriments ?? {};
+    const unidad = producto.nutrition_data_per;
 
-	const nutritionBasis =
-  product.nutrition_data_per === "100g"
-    ? "100g"
-    : product.nutrition_data_per === "100ml"
-      ? "100ml"
+    // Identificar si los nutrientes corresponden a 100 g o 100 ml.
+    const baseNutricional = unidad === "100g" || unidad === "100ml"
+      ? unidad
       : null;
 
-const suffix = nutritionBasis === "100ml" ? "_100ml" : "_100g";
-
-   return Response.json({
-  source: "open_food_facts",
-  barcode: data.code,
-  name: product.product_name ?? null,
-  brand: product.brands ?? null,
-  nutrition_basis: nutritionBasis,
-  energy_kcal_100: nutrients["energy-kcal_100g"] ?? null,
-  protein_g_100: nutrients.proteins_100g ?? null,
-  carbs_g_100: nutrients.carbohydrates_100g ?? null,
-  fat_g_100: nutrients.fat_100g ?? null,
-});
+    return Response.json({
+      source: "open_food_facts",
+      barcode: datos.code,
+      name: producto.product_name ?? null,
+      brand: producto.brands ?? null,
+      nutrition_basis: baseNutricional,
+      energy_kcal_100: nutrientes["energy-kcal_100g"] ?? null,
+      protein_g_100: nutrientes.proteins_100g ?? null,
+      carbs_g_100: nutrientes.carbohydrates_100g ?? null,
+      fat_g_100: nutrientes.fat_100g ?? null,
+    });
   } catch {
-    return Response.json(
-      { error: "Error de comunicación con Open Food Facts" },
-      { status: 502 },
-    );
+    return responderError("Error de comunicación con Open Food Facts", 502);
   }
 });
