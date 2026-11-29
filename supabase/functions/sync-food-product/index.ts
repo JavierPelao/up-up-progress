@@ -1,253 +1,183 @@
-
 import { createClient } from "@supabase/supabase-js";
 
-Deno.serve(async (req: Request) => {
-  // 1. Permitir únicamente solicitudes POST.
-  if (req.method !== "POST") {
-    return Response.json(
-      { error: "Método no permitido" },
-      { status: 405 },
-    );
+function responderError(mensaje: string, estado: number): Response {
+  return Response.json({ error: mensaje }, { status: estado });
+}
+
+function conflictoCodigoBarras(): Response {
+  return Response.json(
+    {
+      error: "El código de barras ya está registrado",
+      code: "BARCODE_CONFLICT",
+    },
+    { status: 409 },
+  );
+}
+
+function nutrienteValido(valor: unknown): number | null {
+  return typeof valor === "number" &&
+      Number.isFinite(valor) && valor >= 0
+    ? valor
+    : null;
+}
+
+Deno.serve(async (solicitud: Request) => {
+  if (solicitud.method !== "POST") {
+    return responderError("Método no permitido", 405);
   }
 
-  // 2. Comprobar que se envió un token.
-  const authHeader = req.headers.get("Authorization");
+  // Autenticar al usuario y respetar las políticas RLS.
+  const token = solicitud.headers.get("Authorization");
 
-  if (!authHeader?.startsWith("Bearer ")) {
-    return Response.json(
-      { error: "Autenticación requerida" },
-      { status: 401 },
-    );
+  if (!token?.startsWith("Bearer ")) {
+    return responderError("Autenticación requerida", 401);
   }
 
-  // 3. Crear el cliente Supabase del usuario (respeta RLS).
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_ANON_KEY")!,
-    {
-      global: {
-        headers: {
-          Authorization: authHeader,
-        },
-      },
-    },
+    { global: { headers: { Authorization: token } } },
   );
 
-  // 4. Verificar la sesión del usuario.
   const {
-    data: { user },
-    error: authError,
+    data: { user: usuario },
+    error: errorAutenticacion,
   } = await supabase.auth.getUser();
 
-  if (authError || !user) {
-    return Response.json(
-      { error: "Sesión inválida o expirada" },
-      { status: 401 },
-    );
+  if (errorAutenticacion || !usuario) {
+    return responderError("Sesión inválida o expirada", 401);
   }
 
-  // 5. Crear el cliente administrativo.
-  // Esta clave nunca debe enviarse a Android.
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  // Cliente administrativo exclusivo del backend.
+  const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-  if (!serviceRoleKey) {
-    return Response.json(
-      { error: "Configuración del backend incompleta" },
-      { status: 500 },
-    );
+  if (!claveServicio) {
+    return responderError("Configuración del backend incompleta", 500);
   }
 
-  const adminSupabase = createClient(
+  const administrador = createClient(
     Deno.env.get("SUPABASE_URL")!,
-    serviceRoleKey,
+    claveServicio,
   );
 
-  // 6. Leer el cuerpo JSON.
-  let body: { barcode?: unknown };
+  // Leer y validar el código de barras.
+  let cuerpo: { barcode?: unknown };
 
   try {
-    body = await req.json();
+    cuerpo = await solicitud.json();
   } catch {
-    return Response.json(
-      { error: "JSON inválido" },
-      { status: 400 },
-    );
+    return responderError("JSON inválido", 400);
   }
 
-  // 7. Validar el código de barras.
-  const barcode = body?.barcode;
+  const codigoBarras = cuerpo?.barcode;
 
   if (
-    typeof barcode !== "string" ||
-    !/^\d{8,14}$/.test(barcode)
+    typeof codigoBarras !== "string" ||
+    !/^\d{8,14}$/.test(codigoBarras)
   ) {
-    return Response.json(
-      { error: "Código de barras inválido" },
-      { status: 400 },
-    );
+    return responderError("Código de barras inválido", 400);
   }
 
-  // 8. Buscar primero en el catálogo visible para el usuario.
-  const {
-    data: localProduct,
-    error: localError,
-  } = await supabase
+  // Reutilizar productos visibles para el usuario.
+  const { data: productoLocal, error: errorLocal } = await supabase
     .from("food_products")
     .select("id, barcode, name, visibility_status")
-    .eq("barcode", barcode)
+    .eq("barcode", codigoBarras)
     .maybeSingle();
 
-  if (localError) {
-    return Response.json(
-      { error: "Error al consultar el catálogo local" },
-      { status: 500 },
-    );
+  if (errorLocal) {
+    return responderError("Error al consultar el catálogo local", 500);
   }
 
-  // 9. Si el usuario puede ver el producto, reutilizarlo.
-  if (localProduct) {
+  if (productoLocal) {
     return Response.json({
       ok: true,
       source: "local",
-      product_id: localProduct.id,
-      barcode: localProduct.barcode,
-      name: localProduct.name,
-      visibility_status: localProduct.visibility_status,
+      product_id: productoLocal.id,
+      barcode: productoLocal.barcode,
+      name: productoLocal.name,
+      visibility_status: productoLocal.visibility_status,
     });
   }
 
-  // 10. Comprobar si el código ya existe, aunque RLS lo oculte.
-  // IMPORTANTE: esto ocurre ANTES de consultar Open Food Facts.
-  const {
-    data: existingProduct,
-    error: existingError,
-  } = await adminSupabase
+  // Evitar duplicados sin revelar información de productos privados.
+  const { data: productoExistente, error: errorExistente } = await administrador
     .from("food_products")
     .select("id")
-    .eq("barcode", barcode)
+    .eq("barcode", codigoBarras)
     .maybeSingle();
 
-  if (existingError) {
-    return Response.json(
-      { error: "Error al verificar el catálogo" },
-      { status: 500 },
-    );
+  if (errorExistente) {
+    return responderError("Error al verificar el catálogo", 500);
   }
 
-  if (existingProduct) {
-    // No revelar datos de productos privados.
-    return Response.json(
-      {
-        error: "El código de barras ya está registrado",
-        code: "BARCODE_CONFLICT",
-      },
-      { status: 409 },
-    );
+  if (productoExistente) {
+    return conflictoCodigoBarras();
   }
 
-  // 11. Consultar Open Food Facts si no existe localmente.
+  // Consultar Open Food Facts.
   const url =
-    `https://world.openfoodfacts.org/api/v2/product/${barcode}.json` +
+    `https://world.openfoodfacts.org/api/v2/product/${codigoBarras}.json` +
     "?fields=code,product_name,brands,nutriments,nutrition_data_per";
 
   try {
-    const response = await fetch(url, {
+    const respuesta = await fetch(url, {
       headers: {
         "User-Agent":
           "UpUpProgress/0.1 (https://github.com/JavierPelao/up-up-progress)",
       },
     });
 
-    if (!response.ok) {
-      return Response.json(
-        { error: "No se pudo consultar Open Food Facts" },
-        { status: 502 },
+    if (!respuesta.ok) {
+      return responderError("No se pudo consultar Open Food Facts", 502);
+    }
+
+    const datos = await respuesta.json();
+
+    if (datos.status !== 1 || !datos.product) {
+      return responderError("Producto no encontrado en Open Food Facts", 404);
+    }
+
+    // Validar los datos recibidos del catálogo externo.
+    const producto = datos.product;
+    const nutrientes = producto.nutriments ?? {};
+
+    const nombreProducto = typeof producto.product_name === "string"
+      ? producto.product_name.trim()
+      : "";
+
+    if (!nombreProducto) {
+      return responderError("El producto no tiene un nombre válido", 422);
+    }
+
+    if (datos.code !== codigoBarras) {
+      return responderError(
+        "El código de barras no coincide con la consulta",
+        502,
       );
     }
 
-    const data = await response.json();
+    const unidad = producto.nutrition_data_per;
+    const baseNutricional = unidad === "100g" || unidad === "100ml"
+      ? unidad
+      : null;
 
-    if (data.status !== 1 || !data.product) {
-      return Response.json(
-        { error: "Producto no encontrado en Open Food Facts" },
-        { status: 404 },
-      );
-    }
-
-    // 12. Extraer y validar el producto.
-    const product = data.product;
-    const nutrients = product.nutriments ?? {};
-
-    const productName =
-      typeof product.product_name === "string"
-        ? product.product_name.trim()
-        : "";
-
-    if (!productName) {
-      return Response.json(
-        { error: "El producto no tiene un nombre válido" },
-        { status: 422 },
-      );
-    }
-
-    if (data.code !== barcode) {
-      return Response.json(
-        { error: "El código de barras no coincide con la consulta" },
-        { status: 502 },
-      );
-    }
-
-    // 13. Determinar la base nutricional.
-    const nutritionBasis =
-      product.nutrition_data_per === "100g"
-        ? "100g"
-        : product.nutrition_data_per === "100ml"
-          ? "100ml"
-          : null;
-
-    // 14. Aceptar solo valores nutricionales válidos.
-    const validNutrient = (value: unknown): number | null => {
-      if (
-        typeof value === "number" &&
-        Number.isFinite(value) &&
-        value >= 0
-      ) {
-        return value;
-      }
-
-      return null;
+    const nutricion = {
+      nutrition_basis: baseNutricional,
+      energy_kcal_100: nutrienteValido(nutrientes["energy-kcal_100g"]),
+      protein_g_100: nutrienteValido(nutrientes.proteins_100g),
+      carbs_g_100: nutrienteValido(nutrientes.carbohydrates_100g),
+      fat_g_100: nutrienteValido(nutrientes.fat_100g),
     };
 
-    const nutrition = {
-      nutrition_basis: nutritionBasis,
-      energy_kcal_100: validNutrient(
-        nutrients["energy-kcal_100g"],
-      ),
-      protein_g_100: validNutrient(
-        nutrients.proteins_100g,
-      ),
-      carbs_g_100: validNutrient(
-        nutrients.carbohydrates_100g,
-      ),
-      fat_g_100: validNutrient(
-        nutrients.fat_100g,
-      ),
-    };
-
-    // 15. Guardar el producto validado desde Open Food Facts.
-    const {
-      data: savedProduct,
-      error: insertError,
-    } = await adminSupabase
+    // Guardar el producto validado en el catálogo público.
+    const { data: productoGuardado, error: errorGuardado } = await administrador
       .from("food_products")
       .insert({
-        barcode,
-        name: productName,
-        brand:
-          typeof product.brands === "string"
-            ? product.brands
-            : null,
-        ...nutrition,
+        barcode: codigoBarras,
+        name: nombreProducto,
+        brand: typeof producto.brands === "string" ? producto.brands : null,
+        ...nutricion,
         source: "open_food_facts",
         visibility_status: "published",
         created_by: null,
@@ -256,43 +186,26 @@ Deno.serve(async (req: Request) => {
       .select("id, barcode, name, visibility_status")
       .single();
 
-    if (insertError) {
-      // 23505: otro proceso pudo insertar el mismo código.
-      if (insertError.code === "23505") {
-        return Response.json(
-          {
-            error: "El código de barras ya está registrado",
-            code: "BARCODE_CONFLICT",
-          },
-          { status: 409 },
-        );
+    if (errorGuardado) {
+      // Otro proceso pudo registrar el mismo producto.
+      if (errorGuardado.code === "23505") {
+        return conflictoCodigoBarras();
       }
 
-      console.error(
-        "Error al guardar producto:",
-        insertError.code,
-      );
-
-      return Response.json(
-        { error: "No se pudo guardar el producto" },
-        { status: 500 },
-      );
+      console.error("Error al guardar producto:", errorGuardado.code);
+      return responderError("No se pudo guardar el producto", 500);
     }
 
-    // 16. Devolver el identificador del producto guardado.
     return Response.json({
       ok: true,
       source: "open_food_facts",
-      product_id: savedProduct.id,
-      barcode: savedProduct.barcode,
-      name: savedProduct.name,
-      visibility_status: savedProduct.visibility_status,
-      ...nutrition,
+      product_id: productoGuardado.id,
+      barcode: productoGuardado.barcode,
+      name: productoGuardado.name,
+      visibility_status: productoGuardado.visibility_status,
+      ...nutricion,
     });
   } catch {
-    return Response.json(
-      { error: "Error de comunicación con Open Food Facts" },
-      { status: 502 },
-    );
+    return responderError("Error de comunicación con Open Food Facts", 502);
   }
 });
