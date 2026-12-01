@@ -57,21 +57,30 @@ private fun PreviewStrengthContent(initialPeriod: TrainingPeriod) {
     val through = LocalDate.of(2026, 11, 12)
     val records = remember { previewTrainingRecords() }
     var period by remember { mutableStateOf(initialPeriod) }
+    var range by remember { mutableStateOf(if (initialPeriod == TrainingPeriod.WEEK) through.withDayOfMonth(1) else through.withDayOfYear(1)) }
     var weight by remember { mutableStateOf(BigDecimal("60")) }
     var selectedPoint by remember { mutableStateOf<StrengthChartPoint?>(null) }
     var repetitionPoint by remember { mutableStateOf<RepetitionsChartPoint?>(null) }
-    val base = remember(period) { TrainingProgressCalculator.calculate(records, "preview", "squat", from, through, period) }
+    val base = remember(period, range) {
+        val end = if (period == TrainingPeriod.WEEK) range.plusMonths(1).minusDays(1) else range.plusYears(1).minusDays(1)
+        TrainingProgressCalculator.calculate(records, "preview", "squat", range, minOf(end, through), period)
+    }
     val progress = remember(base, weight) { TrainingProgressCalculator.withSelectedWeight(base, weight) }
     ProgressPreviewFrame { modifier ->
         ProgressScreen(
             state = ProgressUiState(), onAnalyze = {}, onDismissResult = {}, modifier = modifier,
             strengthState = StrengthProgressUiState(
                 exercises = listOf(RecordedExercise("squat", "Sentadilla", from)),
-                selectedExerciseId = "squat", period = period,
+                selectedExerciseId = "squat", period = period, selectedRange = range, historyThrough = through,
                 progress = progress, selectedPoint = selectedPoint,
                 selectedWeightKg = weight, selectedRepetitionsPoint = repetitionPoint,
             ),
-            onStrengthPeriodSelected = { period = it; selectedPoint = null; repetitionPoint = null },
+            onStrengthPeriodSelected = {
+                period = it
+                range = if (it == TrainingPeriod.WEEK) maxOf(range.withDayOfMonth(1), from.withDayOfMonth(1)) else range.withDayOfYear(1)
+                selectedPoint = null; repetitionPoint = null
+            },
+            onStrengthRangeSelected = { range = it; selectedPoint = null; repetitionPoint = null },
             onStrengthPointSelected = { selectedPoint = it; repetitionPoint = null },
             onStrengthPointDismiss = { selectedPoint = null },
             onWeightSelected = { weight = it; selectedPoint = null; repetitionPoint = null },

@@ -152,6 +152,41 @@ class TrainingHistoryRepositoryTest {
         } finally { client.close() }
     }
 
+    @Test fun weeklyTrainingDatesAreScopedPaginatedAndDeduplicatedWithoutStatusFilter() = runTest {
+        val offsets = mutableListOf<Int>()
+        val rows = listOf(row(1), row(2), row(3, date = "2026-11-06"))
+        val client = client(MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/rest/v1/performed_sets", request.url.encodedPath)
+            val params = request.url.parameters
+            assertEquals("gt.0", params["reps"])
+            assertEquals("eq.owner", params["workout_exercises.workout_sessions.user_id"])
+            assertEquals("(performed_on.gte.$from,performed_on.lte.$through)",
+                params["workout_exercises.workout_sessions.and"])
+            assertFalse(params.entries().any { it.key.contains("completion_status") })
+            val offset = params["offset"]?.toInt()
+                ?: request.headers[HttpHeaders.Range]?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
+            offsets.add(offset)
+            respond(JsonArray(rows.drop(offset).take(2)).toString(), HttpStatusCode.OK, headers)
+        })
+        try {
+            assertEquals(setOf(LocalDate.of(2026, 11, 5), LocalDate.of(2026, 11, 6)),
+                TrainingRepository(client) { "owner" }.loadTrainingDates(from, through))
+            assertEquals(listOf(0, 2, 3), offsets)
+        } finally { client.close() }
+    }
+
+    @Test fun weeklyTrainingDatesRejectAnotherOwnerInvalidDateAndZeroReps() = runTest {
+        for (invalid in listOf(row(1, user = "other"), row(1, date = "2026-12-01"), row(1, reps = 0))) {
+            val client = client(MockEngine { respond(JsonArray(listOf(invalid)).toString(), HttpStatusCode.OK, headers) })
+            try {
+                assertTrue(runCatching {
+                    TrainingRepository(client) { "owner" }.loadTrainingDates(from, through)
+                }.isFailure)
+            } finally { client.close() }
+        }
+    }
+
     @Test fun noAuthenticationOrInvalidRangeSendsNoRequest() = runTest {
         var calls = 0
         val client = client(MockEngine {

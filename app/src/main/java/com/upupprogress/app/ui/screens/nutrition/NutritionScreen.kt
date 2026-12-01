@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -29,46 +30,99 @@ fun NutritionScreen(
     state: FoodDiaryUiState,
     onDateSelected: (LocalDate) -> Unit,
     onRegisterFood: () -> Unit,
+    onScan: () -> Unit,
+    onEditFood: (FoodEntry) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var calendarOpen by remember { mutableStateOf(false) }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(top = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            NutritionWeekSelector(
-                selectedDate = state.selectedDate,
-                today = state.todayDate,
-                recordedDates = state.recordedDates,
-                onDateSelected = onDateSelected,
-                onOpenCalendar = { calendarOpen = true },
-            )
-            state.weekError?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onRefresh) { Text("Reintentar indicadores") }
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                NutritionWeekSelector(
+                    selectedDate = state.selectedDate,
+                    today = state.todayDate,
+                    recordedDates = state.recordedDates,
+                    onDateSelected = onDateSelected,
+                    onOpenCalendar = { calendarOpen = true },
+                )
+                state.weekError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onRefresh) { Text("Reintentar indicadores") }
+                }
             }
-            NutritionSummaryCard(state.selectedDay?.consumed, state.selectedDay?.targets)
-            FoodDiaryStatus(state.isLoading, state.error, onRefresh)
-            Button(
-                onClick = onRegisterFood, enabled = state.selectedDay != null && !state.isLoading,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp),
-            ) { Text("+ Registrar alimento") }
-            Card(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp), shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Alimentos consumidos", style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.align(Alignment.CenterHorizontally))
-                    when {
-                        state.selectedDay == null -> Text(if (state.isLoading) "Cargando alimentos…" else "No se pudo consultar esta fecha.")
-                        state.selectedDay.entries.isEmpty() -> Text("No hay alimentos registrados para esta fecha.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else -> state.selectedDay.entries.forEach { FoodEntryCard(it) }
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                NutritionSummaryCard(
+                    state.selectedDay?.consumed, state.selectedDay?.targets,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    showBorder = true,
+                )
+                if (state.isLoading || state.error != null) {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        FoodDiaryStatus(state.isLoading, state.error, onRefresh)
                     }
                 }
+                Column(Modifier.fillMaxWidth().heightIn(min = 300.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Alimentos consumidos",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            OutlinedButton(
+                                onClick = onRegisterFood,
+                                enabled = state.selectedDay != null && !state.isLoading && !state.isSaving,
+                                modifier = Modifier.heightIn(min = 28.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.selectedDay != null && !state.isLoading && !state.isSaving)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) { Text("+ Agregar") }
+                        }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                        when {
+                            state.selectedDay == null -> Text(if (state.isLoading) "Cargando alimentos…" else "No se pudo consultar esta fecha.")
+                            state.selectedDay.entries.isEmpty() -> Text("No hay alimentos registrados para esta fecha.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else -> state.selectedDay.entries.forEach { entry ->
+                                FoodEntryCard(entry, !state.isLoading && !state.isSaving) { onEditFood(entry) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.selectedDay != null && !state.isLoading && !state.isSaving &&
+            !state.isLookingUp && state.pendingDate == null && !state.scannerVisible && !calendarOpen
+        ) {
+            FloatingActionButton(
+                onClick = onScan,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp),
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Icon(BarcodeIcon, contentDescription = "Escanear código de barras", modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -111,9 +165,10 @@ fun FoodDiaryStatus(isLoading: Boolean, error: String?, onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun FoodEntryCard(entry: FoodEntry) {
+private fun FoodEntryCard(entry: FoodEntry, enabled: Boolean, onClick: () -> Unit) {
     val consumed = entry.consumed
     Card(
+        onClick = onClick, enabled = enabled,
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -157,6 +212,6 @@ private fun NutritionScreenPreview() {
     ), NutritionTargets(2200, BigDecimal("140"), BigDecimal("260"), BigDecimal("70")))
     UpUpProgressTheme {
         NutritionScreen(FoodDiaryUiState(todayDate = date, selectedDay = day, today = day),
-            onDateSelected = {}, onRegisterFood = {}, onRefresh = {})
+            onDateSelected = {}, onRegisterFood = {}, onScan = {}, onEditFood = {}, onRefresh = {})
     }
 }

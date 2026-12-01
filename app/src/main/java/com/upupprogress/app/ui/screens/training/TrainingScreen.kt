@@ -26,16 +26,16 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.LocalDate
 
-private val RoutineReturnIcon = ImageVector.Builder("ReturnToWorkout", 24.dp, 24.dp, 24f, 24f).apply {
+private val OpenWorkoutIcon = ImageVector.Builder("OpenWorkout", 24.dp, 24.dp, 24f, 24f).apply {
     path(
         fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
         strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
     ) {
-        moveTo(20f, 12f)
-        horizontalLineTo(4f)
-        moveTo(10f, 6f)
-        lineTo(4f, 12f)
-        lineTo(10f, 18f)
+        moveTo(4f, 12f)
+        horizontalLineTo(20f)
+        moveTo(14f, 6f)
+        lineTo(20f, 12f)
+        lineTo(14f, 18f)
     }
 }.build()
 
@@ -54,149 +54,201 @@ fun TrainingScreen(
     onEditRoutine: (String) -> Unit = {},
     onArchiveRoutine: (String) -> Unit = {},
     onRetryArchive: () -> Unit = {},
+    onCancelRoutine: () -> Unit = {},
+    onRetryCancelRoutine: () -> Unit = {},
 ) {
     val visibleSessions = state.sessions.filter { state.selectedDate == state.today || it.hasRecordedData }
     val returnSession = state.activeSession?.takeIf { state.changingRoutine && !state.isManagingRoutines }
-    LazyColumn(
-        modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        if (!state.isManagingRoutines && !state.changingRoutine) item {
-            Box(Modifier.padding(horizontal = 16.dp)) {
-                TrainingDateHeader(state.selectedDate, state.today, onDateSelected)
+    val showLibraryActions = state.selectedDate == state.today &&
+        !state.isManagingRoutines && !state.changingRoutine
+    Column(modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (!state.isManagingRoutines && !state.changingRoutine) item {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    TrainingDateHeader(state.selectedDate, state.today, onDateSelected, recordedDates = state.recordedDates)
+                }
             }
-        }
-        if (state.isLoading || state.isBusy) item { LinearProgressIndicator(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) }
-        state.error?.let { message -> item {
-            Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
-            TextButton(onClick = onRefresh, enabled = !state.isBusy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Actualizar") }
-        } }
-        if (state.selectionRequest != null) item {
-            Text("Hay un cambio de rutina sin confirmar. Compruébalo antes de realizar otro cambio.", modifier = Modifier.padding(horizontal = 16.dp))
-            Button(onClick = onRetrySelection, enabled = !state.isBusy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Comprobar cambio") }
-        }
-        if (state.pendingArchiveId != null) item {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                Text("La eliminación no está confirmada. Comprueba el resultado antes de continuar.")
-                Button(onClick = onRetryArchive, enabled = !state.isBusy) { Text("Comprobar eliminación") }
-            }
-        }
-        if (state.pendingSeries) item {
-            Text("Hay series pendientes de confirmar. Abre el entrenamiento para revisarlas.",
-                color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
-        }
-        if (state.selectedDate != state.today && !state.isLoading) {
-            item { Text("Entrenamientos registrados", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp)) }
-            if (visibleSessions.isEmpty()) item { Text("No hay entrenamientos registrados para esta fecha.", modifier = Modifier.padding(horizontal = 16.dp)) }
-            visibleSessions.forEach { session -> item(key = "session:${session.id}") {
-                Card(
-                    Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(session.routineName, style = MaterialTheme.typography.titleMedium)
-                        Text("${session.exercises.sumOf { it.sets.size }} series registradas")
-                        OutlinedButton(onClick = { onOpenSession(session.id) }, enabled = !state.isBusy) {
-                            Text("Ver historial")
-                        }
-                    }
+            state.weekError?.let { message -> item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Text(message, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onRefresh, enabled = !state.isBusy) { Text("Reintentar indicadores") }
                 }
             } }
-        }
-        if (state.selectedDate == state.today && !state.isLoading && state.error == null) item {
-            Card(
-                Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            if (state.isLoading || state.isBusy) item { LinearProgressIndicator(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) }
+            state.error?.let { message -> item {
+                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+                TextButton(onClick = onRefresh, enabled = !state.isBusy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Actualizar") }
+            } }
+            if (state.selectionRequest != null) item {
+                Text("Hay un cambio de rutina sin confirmar. Compruébalo antes de realizar otro cambio.", modifier = Modifier.padding(horizontal = 16.dp))
+                Button(onClick = onRetrySelection, enabled = !state.isBusy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Comprobar cambio") }
+            }
+            if (state.pendingArchiveId != null) item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Text("La eliminación no está confirmada. Comprueba el resultado antes de continuar.")
+                    Button(onClick = onRetryArchive, enabled = !state.isBusy) { Text("Comprobar eliminación") }
+                }
+            }
+            if (state.pendingSeries && state.pendingCancelSessionId == null) item {
+                Text("Hay series pendientes de confirmar. Abre el entrenamiento para revisarlas.",
+                    color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            if (state.selectedDate != state.today && !state.isLoading) {
+                item { Text("Entrenamientos registrados", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp)) }
+                if (visibleSessions.isEmpty()) item { Text("No hay entrenamientos registrados para esta fecha.", modifier = Modifier.padding(horizontal = 16.dp)) }
+                visibleSessions.forEach { session -> item(key = "session:${session.id}") {
+                    Card(
+                        Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
-                        returnSession?.let { session ->
-                            IconButton(
-                                onClick = { onOpenSession(session.id) },
-                                enabled = !state.isBusy && state.selectionRequest == null && state.pendingArchiveId == null,
-                                modifier = Modifier.size(48.dp),
-                            ) { Icon(RoutineReturnIcon, contentDescription = "Volver al entrenamiento actual") }
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(session.routineName, style = MaterialTheme.typography.titleMedium)
+                            Text("${session.exercises.sumOf { it.sets.size }} series registradas")
+                            OutlinedButton(onClick = { onOpenSession(session.id) }, enabled = !state.isBusy) {
+                                Text("Ver historial")
+                            }
+                        }
+                    }
+                } }
+            }
+            if (state.selectedDate == state.today && !state.isLoading && state.error == null) item {
+                Card(
+                    Modifier.fillMaxWidth(), shape = RoundedCornerShape(0.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    if (!state.isManagingRoutines && !state.changingRoutine) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.primary)
+                    }
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (!state.isManagingRoutines && !state.hasFinishedTrainingToday) {
+                            Text(
+                                if (state.changingRoutine) "Selecciona otra rutina para hoy"
+                                else "Selecciona la rutina que realizarás hoy",
+                                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (state.hasFinishedTrainingToday && !state.isManagingRoutines) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.4f)),
+                            ) {
+                                Column(
+                                    Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        "Ya finalizaste tu entrenamiento de hoy. Puedes consultar, crear, gestionar rutinas y revisar tu entrenamiento finalizado ",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    state.sessions.firstOrNull { it.performedOn == state.today.toString() && it.isFinished }?.let { finished ->
+                                        Button(
+                                            onClick = { onOpenSession(finished.id) }, enabled = !state.isBusy,
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color(0xFF2E7D32),
+                                                contentColor = Color.White,
+                                            ),
+                                        ) {
+                                            Text("Ver entrenamiento finalizado", modifier = Modifier.weight(1f, fill = false))
+                                            Spacer(Modifier.width(8.dp))
+                                            Icon(OpenWorkoutIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
                         Text(
-                            if (state.isManagingRoutines) "Edita tus rutinas"
-                            else if (state.changingRoutine) "Selecciona otra rutina para hoy"
-                            else "Selecciona la rutina que realizarás hoy",
-                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                            when (state.routines.size) {
+                                0 -> "Todavía no has creado una rutina."
+                                1 -> "Tienes 1 rutina registrada"
+                                else -> "Tienes ${state.routines.size} rutinas registradas"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
                         )
-                        if (returnSession != null) Spacer(Modifier.width(48.dp))
+                        state.routines.forEach { routine ->
+                            val card = TrainingRoutineUi(routine.id, routine.name, routine.description,
+                                routine.exercises.size, routine.exercises.sumOf { it.plannedSets })
+                            RoutineSelectionCard(card, state.canChooseRoutine,
+                                onChoose = { onChooseRoutine(card.id) },
+                                onView = { onViewRoutine(card.id) },
+                                viewEnabled = !state.isBusy,
+                                managing = state.isManagingRoutines, canManage = state.canManageRoutines,
+                                onEdit = { onEditRoutine(card.id) }, onArchive = { onArchiveRoutine(card.id) },
+                            )
+                        }
                     }
-                    Text(
-                        when (state.routines.size) {
-                            0 -> "Todavía no has creado una rutina."
-                            1 -> "Tienes 1 rutina registrada"
-                            else -> "Tienes ${state.routines.size} rutinas registradas"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
-                    )
-                    state.routines.forEach { routine ->
-                        val card = TrainingRoutineUi(routine.id, routine.name, routine.description,
-                            routine.exercises.size, routine.exercises.sumOf { it.plannedSets })
-                        RoutineSelectionCard(card, state.canChooseRoutine,
-                            onChoose = { onChooseRoutine(card.id) },
-                            onView = { onViewRoutine(card.id) },
-                            viewEnabled = !state.isBusy,
-                            managing = state.isManagingRoutines, canManage = state.canManageRoutines,
-                            onEdit = { onEditRoutine(card.id) }, onArchive = { onArchiveRoutine(card.id) },
-                        )
+                    if (!state.isManagingRoutines && !state.changingRoutine) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
+
         }
-        if (state.selectedDate == state.today && !state.isManagingRoutines) item {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = onCreateRoutine, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    enabled = !state.isBusy && !state.isLoading && state.selectionRequest == null &&
-                        state.pendingArchiveId == null && !state.pendingSeries,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    border = BorderStroke(1.dp, if (state.canManageRoutines) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("+ Crear rutina") }
-                if (state.routines.isNotEmpty()) FilledTonalButton(
-                    onClick = onToggleManagement, enabled = state.canManageRoutines,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFFF1F1F1),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    border = BorderStroke(1.dp, if (state.canManageRoutines) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("Editar") }
+        if (state.pendingCancelSessionId != null || returnSession?.isFinished == false) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    OutlinedButton(
+                        onClick = if (state.pendingCancelSessionId != null) onRetryCancelRoutine else onCancelRoutine,
+                        enabled = !state.isBusy && !state.isLoading && state.selectionRequest == null &&
+                            state.pendingArchiveId == null && (!state.pendingSeries || state.pendingCancelSessionId != null),
+                        modifier = Modifier.padding(16.dp).fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    ) { Text(if (state.pendingCancelSessionId != null) "Comprobar cancelación" else "Cancelar rutina actual") }
+                }
             }
         }
-        if (state.selectedDate == state.today && state.isManagingRoutines) item {
-            Box(Modifier.fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                OutlinedButton(
-                    onClick = onToggleManagement, enabled = state.canManageRoutines,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White,
-                    ),
-                    border = BorderStroke(1.dp, if (state.canManageRoutines) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp).fillMaxWidth(0.7f),
-                ) { Text("Salir") }
+        if (showLibraryActions) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        Modifier.fillMaxWidth().padding(16.dp).height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            onClick = onCreateRoutine,
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp),
+                            enabled = !state.isBusy && !state.isLoading && state.selectionRequest == null &&
+                                state.pendingArchiveId == null && !state.pendingSeries,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        ) { Text("+ Crear rutina") }
+                        if (state.routines.isNotEmpty()) FilledTonalButton(
+                            onClick = onToggleManagement, enabled = state.canManageRoutines,
+                            modifier = Modifier.fillMaxHeight().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0xFFF1F1F1),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                        ) {
+                            Icon(editExerciseIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Gestionar")
+                        }
+                    }
+                }
             }
         }
     }
@@ -224,7 +276,10 @@ private fun RoutineSelectionCard(
         ),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(card.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                card.name,
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+            )
             card.description?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -233,32 +288,51 @@ private fun RoutineSelectionCard(
                     "${card.totalSets} ${if (card.totalSets == 1) "serie total" else "series totales"}",
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (!managing) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (managing) {
-                    OutlinedButton(
-                        onClick = onEdit, enabled = canManage,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        border = BorderStroke(1.dp, if (canManage) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant),
-                    ) { Text("Editar") }
-                    OutlinedIconButton(
-                        onClick = onArchive, enabled = canManage, modifier = Modifier.size(48.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = IconButtonDefaults.outlinedIconButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Icon(deleteTrainingItemIcon, contentDescription = "Eliminar ${card.name}") }
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        OutlinedButton(
+                            onClick = onEdit, enabled = canManage,
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            ),
+                            border = BorderStroke(1.dp, if (canManage) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant),
+                        ) { Text("Editar") }
+                        OutlinedButton(
+                            onClick = onArchive, enabled = canManage,
+                            modifier = Modifier.width(48.dp).fillMaxHeight().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            border = BorderStroke(1.dp, if (canManage) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.outlineVariant),
+                        ) { Icon(deleteTrainingItemIcon, contentDescription = "Eliminar ${card.name}") }
+                    }
                 } else {
-                Button(
-                    onClick = onChoose, enabled = canChoose && card.exerciseCount > 0,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Realizar rutina") }
-                OutlinedButton(
-                    onClick = onView, enabled = viewEnabled,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Ver") }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(IntrinsicSize.Min)) {
+                        Button(
+                            onClick = onChoose, enabled = canChoose && card.exerciseCount > 0,
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 40.dp),
+                            shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) { Text("Realizar rutina") }
+                        OutlinedButton(
+                            onClick = onView, enabled = viewEnabled,
+                            modifier = Modifier.fillMaxHeight().heightIn(min = 40.dp),
+                            shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) { Text("Ver") }
+                    }
                 }
             }
         }
@@ -269,11 +343,12 @@ private fun RoutineSelectionCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TrainingDateHeader(selectedDate: LocalDate, today: LocalDate, onDateSelected: (LocalDate) -> Unit,
-    showReturnToToday: Boolean = true) {
+    showReturnToToday: Boolean = true, recordedDates: Set<LocalDate> = emptySet()) {
     var calendarOpen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         NutritionWeekSelector(
             selectedDate = selectedDate, today = today,
+            recordedDates = recordedDates, recordedDescription = "Con entrenamiento registrado",
             onDateSelected = onDateSelected,
             onOpenCalendar = { calendarOpen = true },
         )

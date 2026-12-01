@@ -24,12 +24,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Solo observa el reloj mientras la app está visible; no requiere alarmas ni trabajo en segundo plano. */
 @Composable
-fun ObserveFoodDate(onChanged: () -> Unit) {
+fun ObserveFoodDate(onStarted: () -> Unit = {}, onChanged: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
     val callback by rememberUpdatedState(onChanged)
+    val startedCallback by rememberUpdatedState(onStarted)
     LaunchedEffect(context, owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            startedCallback()
             callbackFlow {
                 val clockChanges = Channel<Unit>(Channel.CONFLATED)
                 val receiver = object : BroadcastReceiver() {

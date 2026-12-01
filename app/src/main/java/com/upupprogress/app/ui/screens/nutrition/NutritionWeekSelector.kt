@@ -63,6 +63,7 @@ internal fun NutritionWeekSelector(
     onDateSelected: (LocalDate) -> Unit,
     onOpenCalendar: () -> Unit,
     recordedDates: Set<LocalDate> = emptySet(),
+    recordedDescription: String = "Con alimentos registrados",
 ) {
     val start = nutritionWeekStart(selectedDate)
     val range = nutritionWeekRange(selectedDate)
@@ -152,7 +153,7 @@ internal fun NutritionWeekSelector(
                                     ))
                                     if (isToday || hasRecords) stateDescription = listOfNotNull(
                                         if (isToday) "Hoy" else null,
-                                        if (hasRecords) "Con alimentos registrados" else null,
+                                        if (hasRecords) recordedDescription else null,
                                     ).joinToString(", ")
                                 },
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
@@ -181,6 +182,12 @@ internal fun NutritionWeekSelector(
                                 Text(
                                     dayLabels[index], style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    date.dayOfMonth.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     textAlign = TextAlign.Center,
                                 )
                             }

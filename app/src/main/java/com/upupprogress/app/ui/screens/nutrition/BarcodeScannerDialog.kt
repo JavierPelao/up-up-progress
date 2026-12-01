@@ -16,7 +16,12 @@ import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -63,36 +72,111 @@ fun BarcodeScannerDialog(onBarcode: (String) -> Unit, onCancel: () -> Unit) {
     val needsSettings = !granted && requested && !rationale
 
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Escanear alimento", style = MaterialTheme.typography.headlineSmall)
-                Text("Apunta la cámara trasera al código de barras del producto.")
-                if (granted) {
-                    RearBarcodePreview(onBarcode, Modifier.weight(1f).fillMaxWidth())
+        BarcodeScannerContent(
+            granted = granted, needsSettings = needsSettings, onCancel = onCancel,
+            onAllow = {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    checks++
+                } else if (needsSettings) {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)))
                 } else {
-                    Column(
-                        Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    launcher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            preview = { RearBarcodePreview(onBarcode, it) },
+        )
+    }
+}
+
+@Composable
+private fun BarcodeScannerContent(
+    granted: Boolean,
+    needsSettings: Boolean,
+    onAllow: () -> Unit,
+    onCancel: () -> Unit,
+    preview: @Composable (Modifier) -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column {
+                Text(
+                    "Escanear alimento",
+                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).padding(16.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    textAlign = TextAlign.Center,
+                )
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("Apunta la cámara trasera al código de barras del producto.", textAlign = TextAlign.Center)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
-                        Text(if (needsSettings) "El permiso de cámara está desactivado. Puedes habilitarlo en Ajustes."
-                            else "Necesitamos la cámara para leer el código del producto.")
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                checks++
-                            } else if (needsSettings) {
-                                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null)))
+                        Box(
+                            Modifier.padding(2.dp).clip(RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (granted) {
+                                preview(Modifier.fillMaxSize())
                             } else {
-                                // La explicación anterior también sirve de justificación si rationale es true.
-                                launcher.launch(Manifest.permission.CAMERA)
+                                Column(
+                                    Modifier.padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        if (needsSettings) "El permiso de cámara está desactivado. Puedes habilitarlo en Ajustes."
+                                        else "Permite el acceso a la cámara para escanear el producto.",
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
-                        }) { Text(if (needsSettings) "Abrir ajustes" else "Permitir cámara") }
+                        }
+                    }
+                    if (!granted) {
+                        Button(onClick = onAllow, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(if (needsSettings) "Abrir ajustes" else "Permitir cámara")
+                        }
+                    }
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("Cancelar")
                     }
                 }
-                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancelar") }
             }
         }
+    }
+}
+
+@Preview(name = "Escáner sin permiso", widthDp = 390, heightDp = 850, showBackground = true, backgroundColor = 0xFF666666)
+@Preview(name = "Escáner compacto", widthDp = 320, heightDp = 640, fontScale = 1.3f, showBackground = true, backgroundColor = 0xFF666666)
+@Composable
+private fun BarcodeScannerPermissionPreview() {
+    UpUpProgressTheme {
+        BarcodeScannerContent(false, false, {}, {}, preview = {})
+    }
+}
+
+@Preview(name = "Zona de escaneo", widthDp = 390, heightDp = 850, showBackground = true, backgroundColor = 0xFF666666)
+@Composable
+private fun BarcodeScannerAreaPreview() {
+    UpUpProgressTheme {
+        BarcodeScannerContent(true, false, {}, {}, preview = { modifier ->
+            Box(modifier, contentAlignment = Alignment.Center) { Text("Vista de cámara simulada") }
+        })
     }
 }
 

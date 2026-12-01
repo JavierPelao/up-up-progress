@@ -7,6 +7,7 @@ import com.upupprogress.app.data.model.AuthenticatedAccount
 import com.upupprogress.app.data.model.OnboardingStatus
 import com.upupprogress.app.data.repository.*
 import com.upupprogress.app.ui.screens.onboarding.*
+import com.upupprogress.app.ui.screens.profile.*
 import io.github.jan.supabase.auth.exception.AuthErrorCode
 import io.github.jan.supabase.auth.exception.AuthRestException
 import io.github.jan.supabase.exceptions.HttpRequestException
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 
 private const val REGISTRATION_TIMEOUT_MESSAGE =
     "La conexión tardó demasiado. Revisa tu correo antes de volver a intentar el registro."
@@ -39,12 +42,15 @@ data class RegistrationUiState(
     val savedStatus: OnboardingStatus? = null,
     val showSavedConfirmation: Boolean = false,
     val loadingMessage: String = "Creando tu cuenta…",
+    val profileEditor: ProfileEditState? = null,
+    val profileRevision: Int = 0,
 )
 
 class RegistrationViewModel internal constructor(
     private val savedState: SavedStateHandle,
     private val auth: RegistrationAuthGateway,
     private val onboarding: OnboardingGateway,
+    private val profile: ProfileGateway = ProfileRepository(),
     private val today: () -> LocalDate = { LocalDate.now() },
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(savedStateHandle, AuthRepository(), OnboardingRepository())
@@ -55,6 +61,7 @@ class RegistrationViewModel internal constructor(
     private var signUpJob: Job? = null
     private var setupJob: Job? = null
     private var checkedUserId: String? = null
+    private var profileJob: Job? = null
 
     fun signUp(email: String, password: String, form: OnboardingFormState) {
         if (mutableUiState.value.isLoading || mutableUiState.value.result != null) return
@@ -163,6 +170,97 @@ class RegistrationViewModel internal constructor(
         )
     }
 
+    fun openProfileEditor(section: ProfileEditSection) {
+        val state = mutableUiState.value
+        val status = state.savedStatus ?: return
+        if (state.setupPhase != AccountSetupPhase.COMPLETE || state.profileEditor?.isSaving == true ||
+            auth.currentAccount()?.id != status.userId) return
+        mutableUiState.value = state.copy(profileEditor = ProfileEditState(section, status.profileForm()))
+    }
+
+    fun editProfileForm(form: OnboardingFormState) {
+        val state = mutableUiState.value
+        val editor = state.profileEditor ?: return
+        if (!editor.isSaving) mutableUiState.value = state.copy(
+            profileEditor = editor.copy(form = form, errors = emptyMap(), error = null),
+        )
+    }
+
+    fun setProfileWeightUpdate(enabled: Boolean) {
+        val state = mutableUiState.value
+        val editor = state.profileEditor ?: return
+        if (editor.isSaving || editor.section != ProfileEditSection.ACTIVITY) return
+        mutableUiState.value = state.copy(profileEditor = editor.copy(
+            updateWeight = enabled,
+            form = if (enabled) editor.form else editor.form.copy(
+                weightHundredthsKg = state.savedStatus?.profileForm()?.weightHundredthsKg,
+            ),
+            errors = emptyMap(), error = null,
+        ))
+    }
+
+    fun cancelProfileEdit() {
+        if (mutableUiState.value.profileEditor?.isSaving != true) {
+            mutableUiState.value = mutableUiState.value.copy(profileEditor = null)
+        }
+    }
+
+    fun saveProfileChanges() {
+        val state = mutableUiState.value
+        val editor = state.profileEditor ?: return
+        val account = auth.currentAccount() ?: return
+        if (editor.isSaving || state.savedStatus?.userId != account.id) return
+        val errors = editor.validationErrors()
+        if (errors.isNotEmpty()) {
+            mutableUiState.value = state.copy(profileEditor = editor.copy(errors = errors))
+            return
+        }
+        val attempt = editor.copy(isSaving = true, error = null, saveDate = editor.saveDate ?: today())
+        val request = attempt.toUpdate(account.id, requireNotNull(attempt.saveDate))
+        mutableUiState.value = state.copy(profileEditor = attempt)
+        profileJob = viewModelScope.launch {
+            try {
+                val saved = withTimeout(60_000L) { profile.updateGoals(request) }
+                ensureAccount(account)
+                check(request.matches(saved))
+                mutableUiState.value = mutableUiState.value.copy(
+                    savedStatus = saved, profileEditor = null,
+                    profileRevision = mutableUiState.value.profileRevision + 1,
+                )
+            } catch (error: CancellationException) {
+                if (error !is TimeoutCancellationException) throw error
+                profileSaveFailed(account, attempt, request, null)
+            } catch (error: Exception) {
+                profileSaveFailed(account, attempt, request, error as? ProfileUpdateException)
+            }
+        }
+    }
+
+    private suspend fun profileSaveFailed(
+        account: AuthenticatedAccount,
+        attempt: ProfileEditState,
+        request: com.upupprogress.app.data.model.ProfileGoalUpdate,
+        error: ProfileUpdateException?,
+    ) {
+        ensureAccount(account)
+        val latest = error?.confirmedStatus ?: try {
+            withTimeoutOrNull(15_000L) { onboarding.loadStatus() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null }
+        ensureAccount(account)
+        val owned = latest?.takeIf { it.userId == account.id && it.isComplete }
+        val state = mutableUiState.value
+        mutableUiState.value = state.copy(
+            savedStatus = owned ?: state.savedStatus,
+            profileRevision = state.profileRevision + if (owned != null) 1 else 0,
+            profileEditor = if (owned != null && request.matches(owned)) null else attempt.copy(
+                isSaving = false,
+                error = error?.message ?: "No se pudieron confirmar los cambios. Revisa la conexión y vuelve a guardar.",
+            ),
+        )
+    }
+
     fun acknowledgeSaved() {
         auth.currentAccount()?.let { if (draftFor(it) != null) clearDraft() }
         mutableUiState.value = mutableUiState.value.copy(showSavedConfirmation = false)
@@ -173,6 +271,7 @@ class RegistrationViewModel internal constructor(
         if (checkedUserId == null && mutableUiState.value.setupPhase == AccountSetupPhase.IDLE) return
         signUpJob?.cancel()
         setupJob?.cancel()
+        profileJob?.cancel()
         checkedUserId = null
         mutableUiState.value = RegistrationUiState()
     }
@@ -181,6 +280,7 @@ class RegistrationViewModel internal constructor(
     fun reset() {
         signUpJob?.cancel()
         setupJob?.cancel()
+        profileJob?.cancel()
         mutableUiState.value = RegistrationUiState()
     }
 

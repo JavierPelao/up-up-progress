@@ -36,7 +36,7 @@ internal fun StrengthLineChart(
         progress = progress, entries = entries,
         lines = listOf(ProgressChartLine(MaterialTheme.colorScheme.primary),
             ProgressChartLine(EstimatedStrengthColor, diamond = true, dashed = true)),
-        tagPrefix = "strength", modifier = modifier,
+        tagPrefix = "strength", modifier = modifier, showPointValues = true,
         onPointsSelected = { found ->
             if (found.size == 1) onPointSelected(found.single())
             else if (found.isNotEmpty()) candidates = found

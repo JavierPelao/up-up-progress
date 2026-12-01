@@ -39,6 +39,206 @@ class FoodDiaryRepositoryTest {
         install(Postgrest) { requireValidSession = false }
     }
 
+    @Test fun updateAndDeleteUseOwnerFiltersPreserveSnapshotsAndRecoverLostResponses() = runTest {
+        var stored: String? = entry()
+        var patches = 0
+        var deletes = 0
+        val engine = MockEngine { request ->
+            assertEquals("/rest/v1/food_entries", request.url.encodedPath)
+            assertEquals("eq.$user", request.url.parameters["user_id"])
+            assertEquals("eq.$entryId", request.url.parameters["id"])
+            when (request.method) {
+                HttpMethod.Get -> respond(stored?.let { "[$it]" } ?: "[]", HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Patch -> {
+                    patches++
+                    assertEquals("eq.50", request.url.parameters["quantity"])
+                    assertEquals("eq.lunch", request.url.parameters["meal_type"])
+                    val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    assertEquals(setOf("quantity", "meal_type"), body.keys)
+                    assertEquals("75", body["quantity"]!!.jsonPrimitive.content)
+                    stored = entry(quantity = "75").replace("\"lunch\"", "\"dinner\"")
+                    respond("""{"message":"lost response"}""", HttpStatusCode.InternalServerError, jsonHeaders)
+                }
+                HttpMethod.Delete -> {
+                    deletes++
+                    assertEquals("eq.75", request.url.parameters["quantity"])
+                    assertEquals("eq.dinner", request.url.parameters["meal_type"])
+                    stored = null
+                    respond("""{"message":"lost response"}""", HttpStatusCode.InternalServerError, jsonHeaders)
+                }
+                else -> error("No catalog writes allowed")
+            }
+        }
+        val client = client(engine)
+        try {
+            val repo = FoodDiaryRepository(client, { user })
+            val original = FoodEntry.fromJson(Json.parseToJsonElement(entry()).jsonObject)
+            val updated = repo.update(original, BigDecimal("75"), MealType.DINNER)
+            assertEquals(BigDecimal("96.00"), updated.consumed.calories)
+            assertEquals(original.name, updated.name)
+            assertEquals(original.perHundred, updated.perHundred)
+            repo.update(original, BigDecimal("75"), MealType.DINNER)
+            assertEquals(1, patches)
+            repo.delete(updated); repo.delete(updated)
+            assertEquals(1, deletes)
+        } finally { client.close() }
+    }
+
+    @Test fun mutationsRejectWrongOwnerInvalidQuantityAndConcurrentChanges() = runTest {
+        var requests = 0
+        val engine = MockEngine { request ->
+            requests++
+            assertEquals(HttpMethod.Get, request.method)
+            respond("[${entry(quantity = "90")}]", HttpStatusCode.OK, jsonHeaders)
+        }
+        val client = client(engine)
+        try {
+            val repo = FoodDiaryRepository(client, { user })
+            val original = FoodEntry.fromJson(Json.parseToJsonElement(entry()).jsonObject)
+            assertTrue(runCatching { repo.update(original.copy(userId = "other"), BigDecimal("75"), MealType.LUNCH) }.isFailure)
+            assertTrue(runCatching { repo.update(original, BigDecimal.ZERO, MealType.LUNCH) }.isFailure)
+            assertEquals(0, requests)
+            assertTrue(runCatching { repo.update(original, BigDecimal("75"), MealType.LUNCH) }.isFailure)
+            assertTrue(runCatching { repo.delete(original) }.isFailure)
+            assertEquals(2, requests)
+        } finally { client.close() }
+    }
+
+    @Test fun deniedUpdateAndDeleteAreNeverReportedAsSuccess() = runTest {
+        val engine = MockEngine { request ->
+            if (request.method == HttpMethod.Get)
+                respond("[${entry()}]", HttpStatusCode.OK, jsonHeaders)
+            else respond("""{"code":"42501","message":"denied"}""", HttpStatusCode.Forbidden, jsonHeaders)
+        }
+        val client = client(engine)
+        try {
+            val repo = FoodDiaryRepository(client, { user })
+            val original = FoodEntry.fromJson(Json.parseToJsonElement(entry()).jsonObject)
+            assertTrue(runCatching { repo.update(original, BigDecimal("75"), MealType.LUNCH) }.isFailure)
+            assertTrue(runCatching { repo.delete(original) }.isFailure)
+        } finally { client.close() }
+    }
+
+    @Test fun manualFoodUsesOwnerOnlyProductsAndRecoversBothLostResponsesWithoutDuplicates() = runTest {
+        var productStored = false
+        var entryStored = false
+        var productPosts = 0
+        var entryPosts = 0
+        val storedProduct = """{"id":"$productId","barcode":null,"name":"Ejemplo","brand":"Marca","nutrition_basis":"100g",
+            "energy_kcal_100":128,"protein_g_100":6.4,"carbs_g_100":21.3,"fat_g_100":1.5,
+            "created_by":"$user","source":"manual","visibility_status":"pending_review","contribution_requested":true}"""
+        val engine = MockEngine { request ->
+            check(!request.url.encodedPath.startsWith("/functions/"))
+            when (request.url.encodedPath to request.method) {
+                "/rest/v1/food_products" to HttpMethod.Get -> {
+                    assertEquals("eq.$productId", request.url.parameters["id"])
+                    assertEquals("eq.$user", request.url.parameters["created_by"])
+                    respond(if (productStored) "[$storedProduct]" else "[]", HttpStatusCode.OK, jsonHeaders)
+                }
+                "/rest/v1/food_products" to HttpMethod.Post -> {
+                    productPosts++
+                    val raw = Json.parseToJsonElement(request.body.toByteArray().decodeToString())
+                    val body = if (raw is JsonArray) raw.single().jsonObject else raw.jsonObject
+                    assertEquals(user, body["created_by"]!!.jsonPrimitive.content)
+                    assertEquals(productId, body["id"]!!.jsonPrimitive.content)
+                    assertEquals("manual", body["source"]!!.jsonPrimitive.content)
+                    assertEquals("pending_review", body["visibility_status"]!!.jsonPrimitive.content)
+                    assertTrue(body["contribution_requested"]!!.jsonPrimitive.boolean)
+                    assertTrue(body["barcode"] is JsonNull)
+                    assertEquals("Marca", body["brand"]!!.jsonPrimitive.content)
+                    assertEquals("100g", body["nutrition_basis"]!!.jsonPrimitive.content)
+                    assertFalse(body["protein_g_100"]!!.jsonPrimitive.isString)
+                    assertEquals(0, BigDecimal("6.40").compareTo(body["protein_g_100"]!!.jsonPrimitive.content.toBigDecimal()))
+                    productStored = true
+                    respond("""{"code":"XX000","message":"synthetic lost response"}""", HttpStatusCode.InternalServerError, jsonHeaders)
+                }
+                "/rest/v1/food_entries" to HttpMethod.Get -> {
+                    assertEquals("eq.$entryId", request.url.parameters["id"])
+                    assertEquals("eq.$user", request.url.parameters["user_id"])
+                    respond(if (entryStored) "[${entry()}]" else "[]", HttpStatusCode.OK, jsonHeaders)
+                }
+                "/rest/v1/food_entries" to HttpMethod.Post -> {
+                    entryPosts++
+                    val raw = Json.parseToJsonElement(request.body.toByteArray().decodeToString())
+                    val body = if (raw is JsonArray) raw.single().jsonObject else raw.jsonObject
+                    assertEquals(productId, body["product_id"]!!.jsonPrimitive.content)
+                    assertEquals("catalog", body["nutrition_source"]!!.jsonPrimitive.content)
+                    assertEquals(date.toString(), body["consumed_on"]!!.jsonPrimitive.content)
+                    assertEquals("50", body["quantity"]!!.jsonPrimitive.content)
+                    assertFalse(body.keys.any { it.endsWith("_snapshot") })
+                    entryStored = true
+                    respond("""{"code":"XX000","message":"synthetic lost response"}""", HttpStatusCode.InternalServerError, jsonHeaders)
+                }
+                else -> error("Unexpected simulated request: ${request.url.encodedPath}")
+            }
+        }
+        val client = client(engine)
+        try {
+            val repo = FoodDiaryRepository(client, { user })
+            val manual = ManualFoodDraft(productId, "Ejemplo", "Marca", calories = "128",
+                protein = "6,4", carbs = "21,3", fat = "1,5").toProduct()
+            val request = FoodEntryRequest(entryId, user, null, "g", date, MealType.LUNCH,
+                BigDecimal("50"), manualProduct = manual, contributionRequested = true)
+            assertEquals(BigDecimal("64.00"), repo.record(request).consumed.calories)
+            assertEquals(entryId, repo.record(request).id)
+            assertEquals(1, productPosts)
+            assertEquals(1, entryPosts)
+        } finally { client.close() }
+    }
+
+    @Test fun manualFoodNeverReusesAnExistingIdWithDifferentNutrition() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            when (request.url.encodedPath) {
+                "/rest/v1/food_entries" -> respond("[]", HttpStatusCode.OK, jsonHeaders)
+                "/rest/v1/food_products" -> respond("""[{"id":"$productId","barcode":null,"name":"Arroz","nutrition_basis":"100g",
+                    "energy_kcal_100":999,"protein_g_100":0,"carbs_g_100":0,"fat_g_100":0,
+                    "created_by":"$user","source":"manual","visibility_status":"private","contribution_requested":false}]""", HttpStatusCode.OK, jsonHeaders)
+                else -> error("Unexpected request")
+            }
+        }
+        val client = client(engine)
+        try {
+            val food = ManualFoodDraft(productId, "Arroz", calories = "130", protein = "0", carbs = "0", fat = "0").toProduct()
+            val result = runCatching { FoodDiaryRepository(client, { user }).record(
+                FoodEntryRequest(entryId, user, null, "g", date, MealType.LUNCH, BigDecimal("50"), food)) }
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+        } finally { client.close() }
+    }
+
+    @Test fun privateFoodIsNotSubmittedAndContributionRequiresBrand() = runTest {
+        var posts = 0
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath to request.method) {
+                "/rest/v1/food_entries" to HttpMethod.Get,
+                "/rest/v1/food_products" to HttpMethod.Get -> respond("[]", HttpStatusCode.OK, jsonHeaders)
+                "/rest/v1/food_products" to HttpMethod.Post -> {
+                    posts++
+                    val raw = Json.parseToJsonElement(request.body.toByteArray().decodeToString())
+                    val body = if (raw is JsonArray) raw.single().jsonObject else raw.jsonObject
+                    assertEquals(user, body["created_by"]!!.jsonPrimitive.content)
+                    assertEquals("private", body["visibility_status"]!!.jsonPrimitive.content)
+                    assertFalse(body["contribution_requested"]!!.jsonPrimitive.boolean)
+                    assertTrue(body["brand"] is JsonNull)
+                    respond("[$body]", HttpStatusCode.Created, jsonHeaders)
+                }
+                "/rest/v1/food_entries" to HttpMethod.Post -> respond("[${entry()}]", HttpStatusCode.Created, jsonHeaders)
+                else -> error("Unexpected request")
+            }
+        }
+        val client = client(engine)
+        try {
+            val food = ManualFoodDraft(productId, "Ejemplo", calories = "128", protein = "6.4",
+                carbs = "21.3", fat = "1.5").toProduct()
+            val request = FoodEntryRequest(entryId, user, null, "g", date, MealType.LUNCH, BigDecimal("50"), food)
+            assertTrue(runCatching { FoodDiaryRepository(client, { user }).record(
+                request.copy(contributionRequested = true)) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(0, posts)
+            FoodDiaryRepository(client, { user }).record(request)
+            assertEquals(1, posts)
+        } finally { client.close() }
+    }
+
     @Test fun weeklyIndicatorsFilterOwnerAndDatesAndIncludeRecordsBeyondTheFirstPage() = runTest {
         var calls = 0
         val start = LocalDate.of(2026, 11, 2)

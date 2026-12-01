@@ -2,7 +2,7 @@ package com.upupprogress.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val OrangePrimary = Color(0xFFC2410C)
+val OrangePrimary = Color(0xFFE6532E)
 val OrangeAccent = Color(0xFFF97316)
 
 val AppBackground = Color(0xFFFFF7ED)

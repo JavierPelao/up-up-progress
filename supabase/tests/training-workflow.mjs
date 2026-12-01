@@ -44,6 +44,7 @@ try {
     '20261027004522_create_workout_exercises.sql', '20261027004619_create_performed_sets.sql',
     '20261111021525_training_workflow.sql', '20261111085720_manage_training_routines.sql',
     '20261111132923_complete_training_with_zero_reps.sql',
+    '20261129233732_finish_training_session.sql',
   ]) await db.exec(await readFile(join(root, 'supabase', 'migrations', file), 'utf8'));
   await db.exec('grant select,insert,update,delete on all tables in schema public to authenticated');
   await db.query('insert into auth.users values($1),($2)', [userA,userB]);
@@ -216,12 +217,59 @@ try {
     await login(userA);
     assert.equal(await count('performed_sets','workout_exercise_id',managementExercise),2);
   });
+  await test('finalización explícita omite pendientes, conserva series y es idempotente', async () => {
+    const session = randomUUID();
+    await choose(session,routine);
+    const ids = (await db.query('select id from public.workout_exercises where session_id=$1 order by position',[session])).rows.map(x=>x.id);
+    await db.query('select public.save_training_set($1,1,30,8)',[ids[0]]);
+    const before = (await db.query('select * from public.performed_sets where workout_exercise_id=$1',[ids[0]])).rows;
+    assert.equal((await db.query('select finished_at from public.workout_sessions where id=$1',[session])).rows[0].finished_at,null);
+    await db.query('select public.finish_training_session($1)',[session]);
+    const finished = (await db.query('select finished_at from public.workout_sessions where id=$1',[session])).rows[0].finished_at;
+    assert.ok(finished);
+    assert.deepEqual((await db.query('select completion_status from public.workout_exercises where session_id=$1',[session])).rows.map(x=>x.completion_status),['skipped','skipped']);
+    assert.deepEqual((await db.query('select * from public.performed_sets where workout_exercise_id=$1',[ids[0]])).rows,before);
+    assert.equal(await count('performed_sets','workout_exercise_id',ids[1]),0);
+    await db.query('select public.finish_training_session($1)',[session]);
+    assert.deepEqual((await db.query('select finished_at from public.workout_sessions where id=$1',[session])).rows[0].finished_at,finished);
+    await assert.rejects(db.query('select public.save_training_set($1,1,40,10)',[ids[0]]));
+    await assert.rejects(db.query('select public.complete_training_exercise($1)',[ids[0]]));
+    await assert.rejects(db.query("select public.set_training_exercise_status($1,'pending')",[ids[0]]));
+    await login(userB);
+    await assert.rejects(db.query('select public.finish_training_session($1)',[session]));
+    await login(userA);
+  });
+  await test('finalizar conserva completados y revierte estados si falla el cierre', async () => {
+    const session = randomUUID();
+    await choose(session,routine);
+    const ids = (await db.query('select id from public.workout_exercises where session_id=$1 order by position',[session])).rows.map(x=>x.id);
+    await db.query('select public.complete_training_exercise($1)',[ids[0]]);
+    await db.exec('reset role');
+    await db.exec(`
+      create function public.test_reject_finish() returns trigger language plpgsql as $$
+      begin
+        if new.finished_at is not null then raise exception 'synthetic failure'; end if;
+        return new;
+      end; $$;
+      create trigger test_reject_finish before update on public.workout_sessions
+        for each row execute function public.test_reject_finish();
+    `);
+    await login(userA);
+    await assert.rejects(db.query('select public.finish_training_session($1)',[session]));
+    assert.equal((await db.query('select completion_status from public.workout_exercises where id=$1',[ids[1]])).rows[0].completion_status,'pending');
+    await db.exec('reset role');
+    await db.exec('drop trigger test_reject_finish on public.workout_sessions; drop function public.test_reject_finish()');
+    await login(userA);
+    await db.query('select public.finish_training_session($1)',[session]);
+    assert.equal((await db.query('select completion_status from public.workout_exercises where id=$1',[ids[0]])).rows[0].completion_status,'completed');
+  });
   await test('funciones invoker, acceso anónimo denegado y sesión requerida', async () => {
     await db.exec('reset role');
-    const functions = (await db.query("select proname,prosecdef from pg_proc where proname in ('save_training_routine','select_training_routine','save_training_set','set_training_exercise_status','replace_training_routine','archive_training_routine','complete_training_exercise')")).rows;
-    assert.equal(functions.length,7);
+    const functions = (await db.query("select proname,prosecdef from pg_proc where proname in ('save_training_routine','select_training_routine','save_training_set','set_training_exercise_status','replace_training_routine','archive_training_routine','complete_training_exercise','finish_training_session')")).rows;
+    assert.equal(functions.length,8);
     assert.ok(functions.every(x=>!x.prosecdef));
     await db.exec('set role anon');
+    await assert.rejects(db.query('select public.finish_training_session($1)',[managementSession]));
     await assert.rejects(db.query('select public.complete_training_exercise($1)',[firstExercise]));
     await assert.rejects(db.query("select public.set_training_exercise_status($1,'skipped')",[firstExercise]));
     await assert.rejects(db.query('select public.archive_training_routine($1)',[managed]));

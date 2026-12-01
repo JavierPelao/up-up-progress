@@ -26,6 +26,7 @@ interface TrainingGateway : TrainingProgressGateway {
     suspend fun loadRoutines(): List<RoutinePlan>
     suspend fun loadCatalog(): List<ExerciseCatalogItem>
     suspend fun loadSessions(date: LocalDate, routines: List<RoutinePlan>): List<WorkoutSession>
+    suspend fun loadTrainingDates(fromInclusive: LocalDate, throughInclusive: LocalDate): Set<LocalDate>
     suspend fun saveRoutine(draft: RoutineDraft): RoutinePlan
     suspend fun replaceRoutine(originalId: String, draft: RoutineDraft): RoutinePlan
     suspend fun archiveRoutine(id: String)
@@ -33,6 +34,8 @@ interface TrainingGateway : TrainingProgressGateway {
     suspend fun saveSet(exerciseId: String, number: Int, weight: BigDecimal, reps: Int): RecordedTrainingSet
     suspend fun completeExercise(exerciseId: String): List<RecordedTrainingSet>
     suspend fun setStatus(exerciseId: String, status: String)
+    suspend fun cancelSession(sessionId: String, date: LocalDate)
+    suspend fun finishSession(sessionId: String, date: LocalDate, routines: List<RoutinePlan>): WorkoutSession
 }
 
 private const val ROUTINE_COLUMNS = "id,user_id,name,description,routine_exercises(id,exercise_id,position,planned_sets,planned_reps,exercises(name))"
@@ -40,7 +43,7 @@ private const val ROUTINE_COLUMNS = "id,user_id,name,description,routine_exercis
 private const val HISTORY_COLUMNS = "id,workout_exercise_id,set_number,weight_kg,reps," +
     "workout_exercises!inner(id,session_id,exercise_id,completion_status,exercises(name)," +
     "workout_sessions!inner(id,user_id,routine_id,performed_on))"
-private const val SESSION_COLUMNS = "id,user_id,routine_id,performed_on,routines(id,name,description,routine_exercises(id,exercise_id,position,planned_sets,planned_reps,exercises(name))),workout_exercises(id,exercise_id,position,completion_status,exercises(name),performed_sets(id,set_number,weight_kg,reps))"
+private const val SESSION_COLUMNS = "id,user_id,routine_id,performed_on,finished_at,routines(id,name,description,routine_exercises(id,exercise_id,position,planned_sets,planned_reps,exercises(name))),workout_exercises(id,exercise_id,position,completion_status,exercises(name),performed_sets(id,set_number,weight_kg,reps))"
 
 class TrainingRepository internal constructor(
     private val client: SupabaseClient,
@@ -107,6 +110,40 @@ class TrainingRepository internal constructor(
             rows.addAll(page); offset += 200
         } while (page.size == 200)
         return rows.map { session(it, routines) }
+    }
+
+    /** Días con series efectivas; el estado pending/completed/skipped no decide la actividad. */
+    override suspend fun loadTrainingDates(fromInclusive: LocalDate, throughInclusive: LocalDate): Set<LocalDate> {
+        require(fromInclusive <= throughInclusive)
+        val owner = actor()
+        val dates = mutableSetOf<LocalDate>()
+        var offset = 0L
+        do {
+            val page = client.from("performed_sets").select(Columns.raw(
+                "id,reps,workout_exercises!inner(workout_sessions!inner(user_id,performed_on))",
+            )) {
+                filter {
+                    gt("reps", 0)
+                    eq("workout_exercises.workout_sessions.user_id", owner)
+                    and(referencedTable = "workout_exercises.workout_sessions") {
+                        gte("performed_on", fromInclusive.toString())
+                        lte("performed_on", throughInclusive.toString())
+                    }
+                }
+                order("id", Order.ASCENDING)
+                range(offset, offset + historyPageSize - 1)
+            }.decodeList<JsonObject>()
+            ensureActor(owner)
+            page.forEach { row ->
+                val session = checkNotNull(row.child("workout_exercises")?.child("workout_sessions"))
+                val date = LocalDate.parse(session.required("performed_on"))
+                check(session.required("user_id") == owner && date in fromInclusive..throughInclusive)
+                check(row.required("reps").toInt() > 0)
+                dates.add(date)
+            }
+            offset += page.size
+        } while (page.isNotEmpty())
+        return dates
     }
 
     /** El selector usa historial, nunca ejercicios solo planificados ni el catálogo general. */
@@ -287,6 +324,35 @@ class TrainingRepository internal constructor(
         check(id == exerciseId)
     }
 
+    /** El DELETE de la sesión elimina sus ejercicios y series mediante las FK existentes. */
+    override suspend fun cancelSession(sessionId: String, date: LocalDate) {
+        val owner = actor()
+        client.from("workout_sessions").delete {
+            filter {
+                eq("id", sessionId); eq("user_id", owner); eq("performed_on", date.toString())
+                exact("finished_at", null)
+            }
+        }
+        ensureActor(owner)
+        val remaining = client.from("workout_sessions").select(Columns.raw("id")) {
+            filter { eq("id", sessionId); eq("user_id", owner) }
+        }.decodeList<JsonObject>()
+        ensureActor(owner)
+        check(remaining.isEmpty()) { "No se pudo confirmar la cancelación." }
+    }
+
+    override suspend fun finishSession(sessionId: String, date: LocalDate, routines: List<RoutinePlan>): WorkoutSession {
+        val owner = actor()
+        val id = client.postgrest.rpc("finish_training_session", buildJsonObject {
+            put("p_session_id", sessionId)
+        }).decodeAs<String>()
+        ensureActor(owner)
+        check(id == sessionId)
+        return loadSessions(date, routines).first { it.id == sessionId }.also {
+            check(it.isFinished && it.exercises.none { exercise -> exercise.completionStatus == "pending" })
+        }
+    }
+
     private fun routine(row: JsonObject): RoutinePlan = RoutinePlan(
         row.required("id"), row.required("name"), row.value("description"),
         row.objects("routine_exercises").sortedBy { it.required("position").toInt() }.map {
@@ -312,6 +378,7 @@ class TrainingRepository internal constructor(
                     planned?.plannedReps ?: 0, item.value("completion_status") ?: "pending", sets)
             },
             routineDescription = row.child("routines")?.value("description") ?: plan?.description,
+            finishedAt = row.value("finished_at"),
         )
     }
 

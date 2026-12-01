@@ -26,7 +26,17 @@ interface FoodDiaryGateway {
     suspend fun loadRecordedDates(start: LocalDate, end: LocalDate): Set<LocalDate>
     suspend fun lookup(barcode: String): FoodProduct
     suspend fun record(request: FoodEntryRequest): FoodEntry
+    suspend fun update(entry: FoodEntry, quantity: java.math.BigDecimal, meal: MealType): FoodEntry
+    suspend fun delete(entry: FoodEntry)
 }
+
+interface FoodSearchGateway {
+    fun currentUserId(): String?
+    suspend fun searchPublished(query: String, page: Int): FoodSearchPage
+    suspend fun searchExternal(query: String, page: Int): FoodSearchPage
+}
+
+class FoodSearchUnavailable(val rateLimited: Boolean = false) : Exception()
 
 private const val ENTRY_COLUMNS = "id,user_id,product_id,consumed_on,meal_type,quantity,unit,product_name_snapshot," +
     "energy_kcal_100_snapshot,protein_g_100_snapshot,carbs_g_100_snapshot,fat_g_100_snapshot"
@@ -36,7 +46,7 @@ class FoodDiaryRepository internal constructor(
     private val client: SupabaseClient,
     private val userId: () -> String?,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
-) : FoodDiaryGateway {
+) : FoodDiaryGateway, FoodSearchGateway {
     constructor() : this(SupabaseClientProvider.client, { SupabaseClientProvider.client.auth.currentUserOrNull()?.id })
     override fun currentUserId(): String? = userId()
 
@@ -49,6 +59,54 @@ class FoodDiaryRepository internal constructor(
     private suspend fun ensureActor(id: String) {
         currentCoroutineContext().ensureActive()
         actor(id)
+    }
+
+    override suspend fun searchPublished(query: String, page: Int): FoodSearchPage {
+        val term = normalizeFoodSearch(query)
+        require(term.length >= 2 && page >= 1)
+        val userId = actor()
+        val rows = client.from("food_products").select(Columns.raw(PRODUCT_COLUMNS + ",visibility_status")) {
+            filter {
+                eq("visibility_status", "published")
+                or { ilike("name", "%$term%"); ilike("brand", "%$term%") }
+            }
+            order("name", Order.ASCENDING)
+            order("id", Order.ASCENDING)
+            val offset = (page.toLong() - 1) * 20
+            range(offset, offset + 20)
+        }.decodeList<JsonObject>()
+        ensureActor(userId)
+        check(rows.all { it.string("visibility_status") == "published" })
+        return FoodSearchPage(rows.take(20).map { FoodProduct.fromJson(it) }, rows.size > 20)
+    }
+
+    override suspend fun searchExternal(query: String, page: Int): FoodSearchPage {
+        val term = normalizeFoodSearch(query)
+        require(term.length >= 2 && page in 1..50)
+        val userId = actor()
+        val response = client.functions.invoke("search-food-products") {
+            method = HttpMethod.Get
+            parameter("q", term)
+            parameter("page", page)
+        }
+        ensureActor(userId)
+        if (response.status.value !in 200..299) throw FoodSearchUnavailable(response.status.value == 429)
+        val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val products = body["products"]?.jsonArray ?: error("Invalid search response")
+        val parsed = products.map { FoodProduct.fromJson(it.jsonObject) }
+        check(parsed.all { it.id == null && it.barcode?.let(::validFoodBarcode) == true })
+        return FoodSearchPage(parsed.distinctBy { it.barcode },
+            body["has_more"]?.jsonPrimitive?.booleanOrNull == true && page < 50)
+    }
+
+    private suspend fun publishedProduct(id: String, userId: String): FoodProduct {
+        ensureActor(userId)
+        val row = client.from("food_products").select(Columns.raw(PRODUCT_COLUMNS + ",visibility_status")) {
+            filter { eq("id", id); eq("visibility_status", "published") }
+        }.decodeSingle<JsonObject>()
+        ensureActor(userId)
+        check(row.string("visibility_status") == "published")
+        return FoodProduct.fromJson(row).also { check(it.id == id) }
     }
 
     override suspend fun lookup(barcode: String): FoodProduct {
@@ -131,8 +189,12 @@ class FoodDiaryRepository internal constructor(
 
     override suspend fun record(request: FoodEntryRequest): FoodEntry {
         actor(request.userId)
+        require(listOf(request.barcode != null, request.manualProduct != null, request.catalogProductId != null).count { it } == 1)
+        require(!request.contributionRequested || (request.manualProduct != null && !request.manualProduct.brand.isNullOrBlank()))
         findEntry(request)?.let { return verifyEntry(it, request) }
-        val product = catalogProduct(request.barcode, request.userId)
+        val product = request.manualProduct?.let { manualProduct(it, request.userId, request.contributionRequested) }
+            ?: request.catalogProductId?.let { publishedProduct(it, request.userId) }
+            ?: catalogProduct(requireNotNull(request.barcode), request.userId)
         require(product.canRecord && product.basis?.unit == request.unit) { "La información o la unidad del producto cambió. Vuelve a escanearlo." }
         ensureActor(request.userId)
         val saved = try {
@@ -151,6 +213,87 @@ class FoodDiaryRepository internal constructor(
         return verifyEntry(saved, request)
     }
 
+    private suspend fun readEntry(entry: FoodEntry): FoodEntry? {
+        ensureActor(entry.userId)
+        val row = client.from("food_entries").select(Columns.raw(ENTRY_COLUMNS)) {
+            filter { eq("id", entry.id); eq("user_id", entry.userId) }
+        }.decodeList<JsonObject>().singleOrNull()
+        ensureActor(entry.userId)
+        return row?.let(FoodEntry::fromJson)
+    }
+
+    private fun verifySnapshot(actual: FoodEntry, original: FoodEntry) {
+        check(actual.id == original.id && actual.userId == original.userId &&
+            actual.productId == original.productId && actual.date == original.date &&
+            actual.unit == original.unit && actual.name == original.name)
+        fun same(a: java.math.BigDecimal?, b: java.math.BigDecimal?) =
+            if (a == null || b == null) a == b else a.compareTo(b) == 0
+        check(same(actual.perHundred.calories, original.perHundred.calories) &&
+            same(actual.perHundred.protein, original.perHundred.protein) &&
+            same(actual.perHundred.carbs, original.perHundred.carbs) &&
+            same(actual.perHundred.fat, original.perHundred.fat))
+    }
+
+    override suspend fun update(entry: FoodEntry, quantity: java.math.BigDecimal, meal: MealType): FoodEntry {
+        actor(entry.userId)
+        require(parseFoodQuantity(quantity.toPlainString()) != null)
+        val current = checkNotNull(readEntry(entry)) { "El alimento ya no está disponible." }
+        verifySnapshot(current, entry)
+        if (current.quantity.compareTo(quantity) == 0 && current.meal == meal) return current
+        check(current.quantity.compareTo(entry.quantity) == 0 && current.meal == entry.meal) {
+            "El consumo cambió. Vuelve a abrirlo."
+        }
+        val saved = try {
+            client.from("food_entries").update(buildJsonObject {
+                put("quantity", Json.parseToJsonElement(quantity.toPlainString()))
+                put("meal_type", meal.backendValue)
+            }) {
+                filter {
+                    eq("id", entry.id); eq("user_id", entry.userId)
+                    eq("quantity", entry.quantity.toPlainString()); eq("meal_type", entry.meal.backendValue)
+                }
+                select(Columns.raw(ENTRY_COLUMNS))
+            }.decodeSingle<JsonObject>().let(FoodEntry::fromJson)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val recovered = try { readEntry(entry) } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) { null }
+            recovered?.takeIf { it.quantity.compareTo(quantity) == 0 && it.meal == meal } ?: throw error
+        }
+        ensureActor(entry.userId)
+        verifySnapshot(saved, entry)
+        check(saved.quantity.compareTo(quantity) == 0 && saved.meal == meal)
+        return saved
+    }
+
+    override suspend fun delete(entry: FoodEntry) {
+        actor(entry.userId)
+        val current = readEntry(entry) ?: return
+        verifySnapshot(current, entry)
+        check(current.quantity.compareTo(entry.quantity) == 0 && current.meal == entry.meal) {
+            "El consumo cambió. Vuelve a abrirlo."
+        }
+        try {
+            client.from("food_entries").delete {
+                filter {
+                    eq("id", entry.id); eq("user_id", entry.userId)
+                    eq("quantity", entry.quantity.toPlainString()); eq("meal_type", entry.meal.backendValue)
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val absent = try { readEntry(entry) == null } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) { false }
+            if (!absent) throw error
+        }
+        ensureActor(entry.userId)
+        check(readEntry(entry) == null) { "No se pudo confirmar la eliminación." }
+    }
+
     private suspend fun findEntry(request: FoodEntryRequest): FoodEntry? {
         ensureActor(request.userId)
         val row = client.from("food_entries").select(Columns.raw(ENTRY_COLUMNS)) {
@@ -164,7 +307,70 @@ class FoodDiaryRepository internal constructor(
     private fun verifyEntry(entry: FoodEntry, request: FoodEntryRequest): FoodEntry {
         check(entry.id == request.id && entry.userId == request.userId && entry.date == request.date &&
             entry.meal == request.meal && entry.unit == request.unit && entry.quantity.compareTo(request.quantity) == 0)
+        request.manualProduct?.let { check(entry.productId == it.id) }
+        request.catalogProductId?.let { check(entry.productId == it) }
         return entry
+    }
+
+    private suspend fun manualProduct(expected: FoodProduct, userId: String, contributionRequested: Boolean): FoodProduct {
+        require(expected.barcode == null && expected.id != null && expected.canRecord)
+        require(expected.name!!.length <= 200 && (expected.brand?.length ?: 0) <= 200)
+        val values = expected.perHundred
+        require(listOf(values.calories, values.protein, values.carbs, values.fat).all {
+            it != null && parseFoodNutrient(it.toPlainString()) != null
+        })
+        require(!contributionRequested || !expected.brand.isNullOrBlank())
+        val initialStatus = if (contributionRequested) "pending_review" else "private"
+        val columns = PRODUCT_COLUMNS + ",created_by,source,visibility_status,contribution_requested"
+        suspend fun existing(): JsonObject? {
+            ensureActor(userId)
+            val row = client.from("food_products").select(Columns.raw(columns)) {
+                filter { eq("id", expected.id); eq("created_by", userId) }
+                limit(1)
+            }.decodeList<JsonObject>().firstOrNull()
+            ensureActor(userId)
+            return row
+        }
+        val row = existing() ?: try {
+            ensureActor(userId)
+            client.from("food_products").insert(buildJsonObject {
+                put("id", expected.id)
+                put("created_by", userId)
+                put("name", expected.name)
+                put("brand", expected.brand?.let(::JsonPrimitive) ?: JsonNull)
+                put("barcode", JsonNull)
+                put("source", "manual")
+                put("visibility_status", initialStatus)
+                put("contribution_requested", contributionRequested)
+                put("nutrition_basis", requireNotNull(expected.basis).backendValue)
+                fun number(key: String, value: java.math.BigDecimal?) =
+                    put(key, Json.parseToJsonElement(requireNotNull(value).toPlainString()))
+                number("energy_kcal_100", values.calories)
+                number("protein_g_100", values.protein)
+                number("carbs_g_100", values.carbs)
+                number("fat_g_100", values.fat)
+            }) { select(Columns.raw(columns)) }.decodeSingle<JsonObject>()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Se conserva el mismo ID de producto si se pierde la respuesta.
+            val recovered = try { existing() } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) { null }
+            recovered ?: throw error
+        }
+        ensureActor(userId)
+        check(row.string("created_by") == userId && row.string("source") == "manual" &&
+            row["contribution_requested"]?.jsonPrimitive?.booleanOrNull == contributionRequested &&
+            row.string("visibility_status") in (if (contributionRequested) setOf("pending_review", "published", "rejected") else setOf("private")))
+        val product = FoodProduct.fromJson(row)
+        check(product.id == expected.id && product.barcode == null && product.name == expected.name &&
+            product.brand == expected.brand && product.basis == expected.basis)
+        fun same(a: java.math.BigDecimal?, b: java.math.BigDecimal?) =
+            a != null && b != null && a.compareTo(b) == 0
+        check(same(product.perHundred.calories, values.calories) && same(product.perHundred.protein, values.protein) &&
+            same(product.perHundred.carbs, values.carbs) && same(product.perHundred.fat, values.fat))
+        return product
     }
 
     private suspend fun catalogProduct(barcode: String, userId: String): FoodProduct {

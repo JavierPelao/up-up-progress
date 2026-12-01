@@ -91,6 +91,11 @@ data class WorkoutSession(
     val routineName: String,
     val exercises: List<WorkoutExercise>,
     val routineDescription: String? = null,
+    val finishedAt: String? = null,
 ) {
     val hasRecordedData: Boolean get() = exercises.any { it.sets.isNotEmpty() || it.completionStatus != "pending" }
+    val completedExerciseCount: Int get() = exercises.count { it.completionStatus == "completed" }
+    val skippedExerciseCount: Int get() = exercises.count { it.completionStatus == "skipped" }
+    /** Finalización explícita confirmada por el servidor; resolver ejercicios no termina la sesión. */
+    val isFinished: Boolean get() = finishedAt != null
 }

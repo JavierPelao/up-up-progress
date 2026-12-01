@@ -16,6 +16,23 @@ data class ExerciseSetRecord(
     val set: RecordedTrainingSet,
 )
 
+/**
+ * Referencia de la semana calendario anterior a la sesión consultada.
+ * Conserva por separado las ejecuciones de la fecha más reciente, sin mezclar series.
+ */
+internal fun previousWeekReference(
+    history: List<ExerciseSetRecord>, exerciseId: String, sessionDate: LocalDate,
+): List<List<ExerciseSetRecord>> {
+    val through = sessionDate.minusDays(sessionDate.dayOfWeek.value.toLong())
+    val from = through.minusDays(6)
+    val matching = history.filter { it.exerciseId == exerciseId && it.performedOn in from..through }
+    val latest = matching.maxOfOrNull { it.performedOn } ?: return emptyList()
+    return matching.filter { it.performedOn == latest }
+        .groupBy { it.sessionId to it.workoutExerciseId }
+        .toSortedMap(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
+        .values.map { records -> records.sortedWith(compareBy<ExerciseSetRecord> { it.set.number }.thenBy { it.set.id }) }
+}
+
 /** Solo ejercicios con series persistidas; incluye el inicio real de su historial. */
 data class RecordedExercise(
     val id: String,

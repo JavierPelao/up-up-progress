@@ -1,8 +1,7 @@
 package com.upupprogress.app.ui.screens.training
 
-import androidx.compose.material3.AlertDialog
+import com.upupprogress.app.ui.components.AppAlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
@@ -27,7 +26,9 @@ fun TrainingFlow(state: TrainingUiState, viewModel: TrainingViewModel, modifier:
             onRetrySeries = { id, number -> viewModel.saveSeries(id, number) },
             onDiscardSeriesEdit = viewModel::discardSeriesEdit,
             onMarkExercise = viewModel::markExercise, onDateSelected = viewModel::selectDate,
-            onRefresh = viewModel::refresh, modifier = modifier,
+            onFinishRoutine = viewModel::finishRoutine, onRetryFinish = viewModel::retryFinishRoutine,
+            onOpenLibrary = viewModel::openRoutineLibrary,
+            onRefresh = viewModel::refresh, onRetryPreviousWeek = viewModel::retryPreviousWeekHistory, modifier = modifier,
         )
         TrainingPage.LIBRARY -> TrainingScreen(
             state = state, onCreateRoutine = viewModel::startCreate,
@@ -37,32 +38,39 @@ fun TrainingFlow(state: TrainingUiState, viewModel: TrainingViewModel, modifier:
             onRetrySelection = viewModel::retrySelection,
             onToggleManagement = viewModel::toggleRoutineManagement, onEditRoutine = viewModel::startEditRoutine,
             onArchiveRoutine = viewModel::requestArchiveRoutine, onRetryArchive = viewModel::retryArchiveRoutine,
+            onCancelRoutine = viewModel::requestCancelRoutine, onRetryCancelRoutine = viewModel::retryCancelRoutine,
             modifier = modifier,
         )
     }
     state.confirmArchiveId?.let { id ->
         val name = state.routines.firstOrNull { it.id == id }?.name.orEmpty()
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = viewModel::cancelArchiveRoutine,
-            title = { Text("Eliminar rutina") },
+            title = "Eliminar rutina",
             text = { Text("¿Deseas eliminar la rutina $name? Los entrenamientos ya registrados se conservarán.") },
-            confirmButton = { TextButton(onClick = viewModel::confirmArchiveRoutine, enabled = !state.isBusy) { Text("Eliminar") } },
-            dismissButton = { TextButton(onClick = viewModel::cancelArchiveRoutine) { Text("Cancelar") } },
+            confirmText = "Eliminar", onConfirm = viewModel::confirmArchiveRoutine,
+            confirmEnabled = !state.isBusy, destructive = true,
         )
     }
-    if (state.confirmDiscard) AlertDialog(
+    if (state.confirmCancelSessionId != null) AppAlertDialog(
+        onDismissRequest = viewModel::dismissCancelRoutine,
+        title = "Cancelar rutina actual",
+        text = { Text("Se eliminará el entrenamiento actual y todas sus series, kilos y repeticiones registrados. La rutina de tu biblioteca se conservará. Esta acción no se puede deshacer. ¿Deseas continuar?") },
+        confirmText = "Cancelar rutina", onConfirm = viewModel::confirmCancelRoutine,
+        dismissText = "Volver", confirmEnabled = !state.isBusy, destructive = true,
+    )
+    if (state.confirmDiscard) AppAlertDialog(
         onDismissRequest = viewModel::cancelDiscard,
-        title = { Text(if (state.editingRoutineId != null) "Salir de Editar rutina" else "Salir de Crear rutina") },
+        title = if (state.editingRoutineId != null) "Salir de Editar rutina" else "Salir de Crear rutina",
         text = { Text(if (state.draftLocked) "El guardado podría haberse completado. Al salir se actualizará la lista para comprobarlo."
             else "¿Deseas descartar el borrador de esta rutina?") },
-        confirmButton = { TextButton(onClick = viewModel::leaveEditor) { Text("Aceptar") } },
-        dismissButton = { TextButton(onClick = viewModel::cancelDiscard) { Text("Cancelar") } },
+        confirmText = "Aceptar", onConfirm = viewModel::leaveEditor,
     )
-    if (state.confirmRoutineId != null) AlertDialog(
+    if (state.confirmRoutineId != null) AppAlertDialog(
         onDismissRequest = viewModel::cancelRoutineChange,
-        title = { Text("Cambiar de rutina") },
+        title = "Cambiar de rutina",
         text = { Text("Ya tienes series, pesos o ejercicios registrados. Si aceptas cambiar de rutina, se eliminará todo lo registrado en este entrenamiento. ¿Deseas continuar?") },
-        confirmButton = { TextButton(onClick = viewModel::confirmRoutineChange, enabled = !state.isBusy) { Text("Aceptar") } },
-        dismissButton = { TextButton(onClick = viewModel::cancelRoutineChange) { Text("Cancelar") } },
+        confirmText = "Aceptar", onConfirm = viewModel::confirmRoutineChange,
+        confirmEnabled = !state.isBusy,
     )
 }

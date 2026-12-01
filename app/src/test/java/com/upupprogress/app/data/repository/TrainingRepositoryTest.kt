@@ -14,6 +14,39 @@ import org.junit.Assert.*
 
 /** SDK real, transporte en memoria; no accede a Supabase. */
 class TrainingRepositoryTest {
+    @Test fun cancellationUsesOwnerSessionDateAndUnfinishedFiltersAndChecksAbsence() = runTest {
+        var remains = true
+        var deleteCalls = 0
+        val day = LocalDate.of(2026, 11, 10)
+        val engine = MockEngine { request ->
+            assertEquals("/rest/v1/workout_sessions", request.url.encodedPath)
+            assertEquals("eq.owner", request.url.parameters["user_id"])
+            assertEquals("eq.session", request.url.parameters["id"])
+            if (request.method == HttpMethod.Delete) {
+                deleteCalls++
+                assertEquals("eq.$day", request.url.parameters["performed_on"])
+                assertEquals("is.null", request.url.parameters["finished_at"])
+                respond("", HttpStatusCode.NoContent)
+            } else {
+                assertEquals(HttpMethod.Get, request.method)
+                respond(if (remains) """[{"id":"session"}]""" else "[]",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        val client = createSupabaseClient("https://example.invalid", "synthetic-key") {
+            httpEngine = engine; osInformation = null; defaultLogLevel = LogLevel.NONE
+            install(Postgrest) { requireValidSession = false }
+        }
+        try {
+            val repo = TrainingRepository(client) { "owner" }
+            assertTrue(runCatching { repo.cancelSession("session", day) }.isFailure)
+            remains = false
+            repo.cancelSession("session", day)
+            repo.cancelSession("session", day)
+            assertEquals(3, deleteCalls)
+        } finally { client.close() }
+    }
+
     @Test
     fun rpcAndReadsUseTheAuthenticatedOwnerStableIdsAndNumericZero() = runTest {
         val user = "00000000-0000-0000-0000-000000000001"
@@ -89,6 +122,38 @@ class TrainingRepositoryTest {
             assertEquals(0, recorded.reps)
             assertEquals(listOf(recorded), repo.completeExercise(workoutExerciseId))
             assertEquals(6,paths.size)
+        } finally { client.close() }
+    }
+
+    @Test fun finishUsesStableSessionIdThenReadsConfirmedSessionUnderOwner() = runTest {
+        val day = LocalDate.of(2026, 11, 10)
+        var closed = false
+        var reads = 0
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            if (request.url.encodedPath.endsWith("/rpc/finish_training_session")) {
+                val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals("session", body["p_session_id"]!!.jsonPrimitive.content)
+                assertFalse(body.containsKey("user_id"))
+                closed = true
+                respond("\"session\"", HttpStatusCode.OK, headers)
+            } else {
+                assertTrue(closed)
+                assertEquals("eq.owner", request.url.parameters["user_id"])
+                assertTrue(request.url.parameters["select"]!!.contains("finished_at"))
+                respond(if (reads++ == 0)
+                    """[{"id":"session","user_id":"owner","performed_on":"$day","finished_at":"2026-11-10T12:00:00Z","workout_exercises":[]}]"""
+                    else "[]", HttpStatusCode.OK, headers)
+            }
+        }
+        val client = createSupabaseClient("https://example.invalid", "synthetic-key") {
+            httpEngine = engine; osInformation = null; defaultLogLevel = LogLevel.NONE
+            install(Postgrest) { requireValidSession = false }
+        }
+        try {
+            val result = TrainingRepository(client) { "owner" }.finishSession("session", day, emptyList())
+            assertTrue(result.isFinished)
+            assertEquals("2026-11-10T12:00:00Z", result.finishedAt)
         } finally { client.close() }
     }
 

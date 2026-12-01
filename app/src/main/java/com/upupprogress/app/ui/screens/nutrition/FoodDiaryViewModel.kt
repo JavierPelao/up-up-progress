@@ -22,8 +22,13 @@ data class FoodDiaryUiState(
     val isLoading: Boolean = false,
     val error: String? = null,
     val scannerVisible: Boolean = false,
+    val showAddFood: Boolean = false,
     val pendingDate: LocalDate? = null,
     val product: FoodProduct? = null,
+    val catalogProductId: String? = null,
+    val manualDraft: ManualFoodDraft? = null,
+    val editingEntry: FoodEntry? = null,
+    val isDeleting: Boolean = false,
     val quantity: String = "100",
     val meal: MealType = MealType.SNACK,
     val isLookingUp: Boolean = false,
@@ -74,6 +79,14 @@ class FoodDiaryViewModel internal constructor(
                 state.recordedDates else emptySet(),
             today = if (current == state.todayDate) state.today else null)
         refresh()
+    }
+
+    /** No cambia la fecha objetivo de un alimento que todavía se está ingresando. */
+    fun returnToToday() {
+        val state = mutableState.value
+        if (owner == null || state.showAddFood || state.pendingDate != null ||
+            state.scannerVisible || state.isSaving || state.isLookingUp) return
+        if (state.selectedDate != today() || state.todayDate != today()) selectDate(today())
     }
 
     fun onClockChanged() {
@@ -147,20 +160,127 @@ class FoodDiaryViewModel internal constructor(
         )
     }
 
+    fun openAddFood() {
+        val state = mutableState.value
+        if (owner == null || state.isSaving || state.pendingDate != null || state.scannerVisible) return
+        mutableState.value = state.copy(showAddFood = true)
+    }
+
+    fun closeAddFood() {
+        if (mutableState.value.isSaving) return
+        if (mutableState.value.pendingDate != null || mutableState.value.scannerVisible) cancelProduct()
+        mutableState.value = mutableState.value.copy(showAddFood = false)
+    }
+
     fun startScan(forToday: Boolean = false) {
         val state = mutableState.value
         if (owner == null || state.isSaving || state.isLookingUp || state.scannerVisible) return
         saveRequest = null
         mutableState.value = state.copy(
             scannerVisible = true, pendingDate = if (forToday) today() else state.selectedDate,
-            product = null, quantity = "100", meal = MealType.SNACK,
+            product = null, catalogProductId = null, manualDraft = null, quantity = "100", meal = MealType.SNACK,
             dialogError = null, saveAttempted = false,
         )
     }
 
-    fun barcodeScanned(barcode: String) {
+    fun startManual() {
+        val state = mutableState.value
+        if (owner == null || state.pendingDate != null || state.isSaving || state.isLookingUp || state.scannerVisible) return
+        saveRequest = null
+        mutableState.value = state.copy(
+            pendingDate = state.selectedDate, product = null, catalogProductId = null, manualDraft = ManualFoodDraft(newId()),
+            quantity = "100", meal = MealType.SNACK, dialogError = null, saveAttempted = false,
+        )
+    }
+
+    fun selectSearchProduct(item: FoodSearchItem) {
+        val state = mutableState.value
+        if (owner == null || state.pendingDate != null || state.isSaving || state.isLookingUp || state.scannerVisible) return
+        val product = item.product
+        if (item.source == FoodSearchSource.CATALOG && product.id == null) return
+        if (item.source == FoodSearchSource.OPEN_FOOD_FACTS && product.barcode?.let(::validFoodBarcode) != true) return
+        saveRequest = null
+        mutableState.value = state.copy(
+            pendingDate = state.selectedDate, product = product, manualDraft = null,
+            catalogProductId = product.id.takeIf { item.source == FoodSearchSource.CATALOG },
+            quantity = "100", meal = MealType.SNACK, dialogError = null, saveAttempted = false,
+        )
+    }
+
+    fun editFood(entry: FoodEntry) {
+        val state = mutableState.value
+        if (owner == null || entry.userId != owner || state.isLoading || state.isSaving ||
+            state.pendingDate != null || state.scannerVisible) return
+        val original = state.selectedDay?.entries?.firstOrNull { it.id == entry.id } ?: return
+        saveRequest = null
+        mutableState.value = state.copy(
+            editingEntry = original, pendingDate = original.date,
+            product = FoodProduct(original.productId, null, original.name, null,
+                NutritionBasis.entries.firstOrNull { it.unit == original.unit }, original.perHundred),
+            manualDraft = null, catalogProductId = null,
+            quantity = original.quantity.toPlainString(), meal = original.meal,
+            saveAttempted = false, isDeleting = false, dialogError = null,
+        )
+    }
+
+    fun deleteFood() = changeRecordedFood(delete = true)
+
+    private fun changeRecordedFood(delete: Boolean) {
         val userId = owner ?: return
-        if (!mutableState.value.scannerVisible || !validFoodBarcode(barcode)) return
+        val state = mutableState.value
+        val original = state.editingEntry ?: return
+        if (state.isSaving || state.isLookingUp || original.userId != userId ||
+            (state.saveAttempted && state.isDeleting != delete)) return
+        val quantity = if (delete) original.quantity else parseFoodQuantity(state.quantity) ?: return
+        mutableState.value = state.copy(isSaving = true, saveAttempted = true,
+            isDeleting = delete, dialogError = null)
+        saveJob = viewModelScope.launch {
+            try {
+                val updated = withTimeout(30_000L) {
+                    if (delete) { repository.delete(original); null }
+                    else repository.update(original, quantity, state.meal)
+                }
+                ensureOwner(userId)
+                updated?.let {
+                    check(it.id == original.id && it.userId == userId && it.date == original.date)
+                }
+                loadJob?.cancel()
+                fun FoodDay?.changed(): FoodDay? = if (this?.date == original.date)
+                    copy(entries = entries.mapNotNull { if (it.id == original.id) updated else it }) else this
+                val latest = mutableState.value
+                val selected = latest.selectedDay.changed()
+                mutableState.value = latest.copy(
+                    selectedDay = selected, today = latest.today.changed(),
+                    recordedDates = if (selected?.date == original.date && selected.entries.isEmpty())
+                        latest.recordedDates - original.date else latest.recordedDates,
+                    editingEntry = null, product = null, pendingDate = null,
+                    isSaving = false, saveAttempted = false, isDeleting = false, dialogError = null,
+                )
+                refresh()
+            } catch (error: CancellationException) {
+                if (error is TimeoutCancellationException) changeFoodFailed(userId) else throw error
+            } catch (_: Exception) { changeFoodFailed(userId) }
+        }
+    }
+
+    private fun changeFoodFailed(userId: String) {
+        if (owner == userId) mutableState.value = mutableState.value.copy(
+            isSaving = false,
+            dialogError = "No se pudo confirmar el cambio. Reintenta con el mismo botón o cancela y actualiza el diario para comprobar el resultado.",
+        )
+    }
+
+    fun changeManualDraft(draft: ManualFoodDraft) {
+        val state = mutableState.value
+        if (state.isSaving || saveRequest != null || draft.productId != state.manualDraft?.productId) return
+        if (draft.name.length > 200 || draft.brand.length > 200) return
+        if (!listOf(draft.calories, draft.protein, draft.carbs, draft.fat).all(::acceptsFoodQuantityEdit)) return
+        mutableState.value = state.copy(manualDraft = draft, dialogError = null)
+    }
+
+    fun barcodeScanned(barcode: String?) {
+        val userId = owner ?: return
+        if (!mutableState.value.scannerVisible || barcode == null || !validFoodBarcode(barcode)) return
         mutableState.value = mutableState.value.copy(scannerVisible = false, isLookingUp = true, dialogError = null)
         lookupJob = viewModelScope.launch {
             try {
@@ -182,36 +302,42 @@ class FoodDiaryViewModel internal constructor(
     }
 
     fun changeQuantity(value: String) {
-        if (!mutableState.value.isSaving && saveRequest == null && acceptsFoodQuantityEdit(value)) {
+        if (!mutableState.value.isSaving && !mutableState.value.saveAttempted && saveRequest == null && acceptsFoodQuantityEdit(value)) {
             mutableState.value = mutableState.value.copy(quantity = value)
         }
     }
 
     fun changeMeal(meal: MealType) {
-        if (!mutableState.value.isSaving && saveRequest == null) mutableState.value = mutableState.value.copy(meal = meal)
+        if (!mutableState.value.isSaving && !mutableState.value.saveAttempted && saveRequest == null) mutableState.value = mutableState.value.copy(meal = meal)
     }
 
     fun cancelProduct() {
         if (mutableState.value.isSaving) return
         lookupJob?.cancel()
-        val uncertain = saveRequest != null
+        val uncertain = saveRequest != null || mutableState.value.saveAttempted
         saveRequest = null
         mutableState.value = mutableState.value.copy(
-            scannerVisible = false, isLookingUp = false, pendingDate = null, product = null,
+            scannerVisible = false, isLookingUp = false, pendingDate = null, product = null, catalogProductId = null, manualDraft = null,
+            editingEntry = null, isDeleting = false,
             dialogError = null, saveAttempted = false,
         )
         if (uncertain) refresh()
     }
 
     fun saveFood() {
+        if (mutableState.value.editingEntry != null) { changeRecordedFood(delete = false); return }
         val userId = owner ?: return
         val state = mutableState.value
         if (state.isSaving || state.isLookingUp) return
-        val product = state.product?.takeIf { it.canRecord } ?: return
+        if (state.manualDraft?.canRecord == false) return
+        val product = (state.manualDraft?.toProduct() ?: state.product)?.takeIf { it.canRecord } ?: return
         val quantity = parseFoodQuantity(state.quantity) ?: return
         val request = saveRequest ?: FoodEntryRequest(
-            newId(), userId, product.barcode, requireNotNull(product.basis).unit,
+            newId(), userId, product.barcode.takeIf { state.catalogProductId == null }, requireNotNull(product.basis).unit,
             requireNotNull(state.pendingDate), state.meal, quantity,
+            manualProduct = product.takeIf { state.manualDraft != null },
+            contributionRequested = state.manualDraft?.contributionRequested == true,
+            catalogProductId = state.catalogProductId,
         ).also { saveRequest = it }
         mutableState.value = state.copy(isSaving = true, saveAttempted = true, dialogError = null)
         saveJob = viewModelScope.launch {
@@ -223,11 +349,12 @@ class FoodDiaryViewModel internal constructor(
                     if (this?.date == date) copy(entries = (entries.filterNot { it.id == entry.id } + entry)) else this
                 val latest = mutableState.value
                 mutableState.value = latest.copy(
+                    showAddFood = false,
                     selectedDay = latest.selectedDay.includingEntry(entry.date),
                     recordedDates = if (nutritionWeekStart(entry.date) == nutritionWeekStart(latest.selectedDate))
                         latest.recordedDates + entry.date else latest.recordedDates,
                     today = latest.today.includingEntry(entry.date),
-                    product = null, pendingDate = null, isSaving = false, saveAttempted = false, dialogError = null,
+                    product = null, catalogProductId = null, manualDraft = null, pendingDate = null, isSaving = false, saveAttempted = false, dialogError = null,
                 )
                 saveRequest = null
                 refresh()

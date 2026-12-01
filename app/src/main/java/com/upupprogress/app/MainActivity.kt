@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private val loginViewModel: LoginViewModel by viewModels()
     private val registrationViewModel: RegistrationViewModel by viewModels()
     private val foodDiaryViewModel: FoodDiaryViewModel by viewModels()
+    private val foodSearchViewModel: FoodSearchViewModel by viewModels()
     private val progressViewModel: ProgressViewModel by viewModels()
     private val strengthProgressViewModel: StrengthProgressViewModel by viewModels()
     private val trainingViewModel: TrainingViewModel by viewModels()
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
                 val loginState by loginViewModel.uiState.collectAsStateWithLifecycle()
                 val registrationState by registrationViewModel.uiState.collectAsStateWithLifecycle()
                 val foodState by foodDiaryViewModel.uiState.collectAsStateWithLifecycle()
+                val foodSearchState by foodSearchViewModel.uiState.collectAsStateWithLifecycle()
                 val progressState by progressViewModel.uiState.collectAsStateWithLifecycle()
                 val strengthState by strengthProgressViewModel.uiState.collectAsStateWithLifecycle()
                 val trainingState by trainingViewModel.uiState.collectAsStateWithLifecycle()
@@ -99,11 +101,12 @@ class MainActivity : ComponentActivity() {
 
                 fun registerFoodToday() {
                     showNutritionToday()
-                    foodDiaryViewModel.startScan(forToday = true)
+                    foodDiaryViewModel.openAddFood()
                 }
 
                 fun returnToPreviousScreen() {
                     if (showProfile) showProfile = false
+                    else if (selectedDestination == AppDestination.NUTRITION && foodState.showAddFood) foodDiaryViewModel.closeAddFood()
                     else if (selectedDestination == AppDestination.TRAINING && trainingViewModel.back()) return
                     else selectedDestination = AppDestination.HOME
                 }
@@ -119,6 +122,7 @@ class MainActivity : ComponentActivity() {
                         showProfile = false
                         AppDestination.entries.forEach { tabStateHolder.removeState(it.name) }
                         tabStateHolder.removeState("PROFILE")
+                        tabStateHolder.removeState("ADD_FOOD")
                         snackbarHostState.currentSnackbarData?.dismiss()
                     }
                 }
@@ -127,15 +131,20 @@ class MainActivity : ComponentActivity() {
                     if (canEnterHome) {
                         val userId = requireNotNull(registrationState.savedStatus?.userId)
                         foodDiaryViewModel.activate(userId)
+                        foodSearchViewModel.activate(userId)
                         progressViewModel.activate(userId)
                         strengthProgressViewModel.activate(userId)
                         trainingViewModel.activate(userId)
                     } else if (!loginState.isAuthenticated && !loginState.isRestoringSession) {
                         foodDiaryViewModel.clear()
+                        foodSearchViewModel.clear()
                         progressViewModel.clear()
                         strengthProgressViewModel.clear()
                         trainingViewModel.clear()
                     }
+                }
+                LaunchedEffect(canEnterHome, registrationState.profileRevision) {
+                    if (canEnterHome && registrationState.profileRevision > 0) foodDiaryViewModel.refresh()
                 }
                 LaunchedEffect(canEnterHome, selectedDestination, showProfile, registrationState.savedStatus?.userId) {
                     if (canEnterHome && selectedDestination == AppDestination.PROGRESS && !showProfile) {
@@ -143,7 +152,21 @@ class MainActivity : ComponentActivity() {
                         strengthProgressViewModel.refresh()
                     }
                 }
-                if (canEnterHome) ObserveFoodDate {
+                LaunchedEffect(canEnterHome, selectedDestination, showProfile) {
+                    if (canEnterHome && !showProfile) {
+                        when (selectedDestination) {
+                            AppDestination.TRAINING -> {
+                                trainingViewModel.returnToToday()
+                                trainingViewModel.enterRoutines()
+                            }
+                            AppDestination.NUTRITION -> foodDiaryViewModel.returnToToday()
+                            else -> Unit
+                        }
+                    }
+                }
+                if (canEnterHome) ObserveFoodDate(onStarted = trainingViewModel::enterRoutines) {
+                    foodDiaryViewModel.returnToToday()
+                    trainingViewModel.returnToToday()
                     foodDiaryViewModel.onClockChanged()
                     trainingViewModel.onClockChanged()
                     if (selectedDestination == AppDestination.PROGRESS && !showProfile) strengthProgressViewModel.onClockChanged()
@@ -174,28 +197,36 @@ class MainActivity : ComponentActivity() {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         if (canEnterHome) {
+                            val showMenu = showProfile || selectedDestination != AppDestination.NUTRITION || !foodState.showAddFood
                             AppHeader(
                                 title = when {
                                     showProfile -> "Perfil"
+                                    selectedDestination == AppDestination.NUTRITION && foodState.showAddFood -> "Agregar alimento"
                                     selectedDestination == AppDestination.TRAINING && trainingState.page == TrainingPage.CREATE ->
-                                        if (trainingState.editingRoutineId != null) "Editar rutina" else "Crear rutina"
+                                        if (trainingState.editingRoutineId != null) "Editar Rutina" else "Crear rutina"
                                     selectedDestination == AppDestination.TRAINING && trainingState.page == TrainingPage.ROUTINE_DETAILS -> "Detalle de rutina"
+                                    selectedDestination == AppDestination.TRAINING && trainingState.isManagingRoutines -> "Edita tus rutinas"
                                     selectedDestination == AppDestination.HOME -> "Up Up Progress"
                                     else -> selectedDestination.label
                                 },
                                 onBack = if (showProfile || selectedDestination != AppDestination.HOME) {
                                     ::returnToPreviousScreen
                                 } else null,
-                                onProfile = if (showProfile) null else { { showProfile = true } },
+                                onProfile = if (showMenu) ({ showProfile = true }) else null,
+                                onSignOut = if (showMenu) loginViewModel::signOut else null,
+                                isSigningOut = loginState.isLoading,
+                                showBrandBanner = selectedDestination == AppDestination.HOME && !showProfile,
                             )
                         }
                     },
                     bottomBar = {
-                        if (canEnterHome && !showProfile && !(selectedDestination == AppDestination.TRAINING && trainingState.page == TrainingPage.CREATE)) {
+                        if (canEnterHome && !showProfile &&
+                            !(selectedDestination == AppDestination.NUTRITION && foodState.showAddFood) &&
+                            !(selectedDestination == AppDestination.TRAINING && trainingState.page == TrainingPage.CREATE)) {
                             AppBottomBar(
                                 selectedDestination = selectedDestination,
                                 onDestinationSelected = { destination ->
-                                    if (destination == AppDestination.TRAINING) trainingViewModel.enterRoutines()
+                                    if (destination == AppDestination.TRAINING && selectedDestination != destination) trainingViewModel.enterRoutines()
                                     selectedDestination = destination
                                 }
                             )
@@ -226,29 +257,45 @@ class MainActivity : ComponentActivity() {
                         )
                     } else if (canEnterHome) {
                         val status = requireNotNull(registrationState.savedStatus)
-                        tabStateHolder.SaveableStateProvider(if (showProfile) "PROFILE" else selectedDestination.name) {
+                        tabStateHolder.SaveableStateProvider(when {
+                            showProfile -> "PROFILE"
+                            selectedDestination == AppDestination.NUTRITION && foodState.showAddFood -> "ADD_FOOD"
+                            else -> selectedDestination.name
+                        }) {
                             if (showProfile) {
                                 ProfileScreen(
                                     status = status, email = registrationViewModel.authenticatedEmail,
-                                    onSignOut = loginViewModel::signOut, isSigningOut = loginState.isLoading,
+                                    onSignOut = loginViewModel::signOut,
+                                    isSigningOut = loginState.isLoading || registrationState.profileEditor?.isSaving == true,
                                     modifier = screenModifier,
+                                    editorState = registrationState.profileEditor,
+                                    onEdit = registrationViewModel::openProfileEditor,
+                                    onEditorChange = registrationViewModel::editProfileForm,
+                                    onUpdateWeight = registrationViewModel::setProfileWeightUpdate,
+                                    onSave = registrationViewModel::saveProfileChanges,
+                                    onCancelEdit = registrationViewModel::cancelProfileEdit,
                                 )
                             } else {
                                 when (selectedDestination) {
                                     AppDestination.HOME ->
                                         HomeScreen(
                                             targets = requireNotNull(status.targets),
+                                            displayName = status.displayName,
                                             diary = foodState.today,
                                             isNutritionLoading = foodState.isLoading,
                                             nutritionError = foodState.error,
                                             onRetryNutrition = foodDiaryViewModel::refresh,
-                                            onRegisterFood = ::registerFoodToday,
+                                            onScanFood = { foodDiaryViewModel.startScan(forToday = true) },
+                                            onSearchFood = ::registerFoodToday,
                                             onCreateRoutine = {
                                                 selectedDestination = AppDestination.TRAINING
                                                 trainingViewModel.startCreate()
                                             },
                                             hasRoutines = trainingState.routines.isNotEmpty(),
-                                            todayRoutineName = trainingState.todaySessions.firstOrNull()?.routineName,
+                                            todaySession = trainingState.todaySessions.firstOrNull(),
+                                            today = trainingState.today,
+                                            isTrainingLoading = trainingState.isLoading,
+                                            trainingError = trainingState.error,
                                             onOpenTraining = {
                                                 selectedDestination = AppDestination.TRAINING
                                                 trainingViewModel.openToday()
@@ -263,13 +310,31 @@ class MainActivity : ComponentActivity() {
                                             modifier = screenModifier,
                                         )
                                     AppDestination.NUTRITION ->
-                                        NutritionScreen(
-                                            state = foodState,
-                                            onDateSelected = foodDiaryViewModel::selectDate,
-                                            onRegisterFood = { foodDiaryViewModel.startScan() },
-                                            onRefresh = foodDiaryViewModel::refresh,
-                                            modifier = screenModifier,
-                                        )
+                                        if (foodState.showAddFood) {
+                                            AddFoodScreen(
+                                                diaryState = foodState, searchState = foodSearchState,
+                                                onScan = { foodDiaryViewModel.startScan() },
+                                                onManual = foodDiaryViewModel::startManual,
+                                                onQueryChange = foodSearchViewModel::changeQuery,
+                                                onSearch = foodSearchViewModel::searchExternal,
+                                                onSelect = foodDiaryViewModel::selectSearchProduct,
+                                                onRetryLocal = foodSearchViewModel::retryLocal,
+                                                onMoreLocal = foodSearchViewModel::loadMoreLocal,
+                                                onMoreExternal = foodSearchViewModel::loadMoreExternal,
+                                                onRefresh = foodDiaryViewModel::refresh,
+                                                modifier = screenModifier,
+                                            )
+                                        } else {
+                                            NutritionScreen(
+                                                state = foodState,
+                                                onDateSelected = foodDiaryViewModel::selectDate,
+                                                onRegisterFood = foodDiaryViewModel::openAddFood,
+                                                onEditFood = foodDiaryViewModel::editFood,
+                                                onScan = { foodDiaryViewModel.startScan() },
+                                                onRefresh = foodDiaryViewModel::refresh,
+                                                modifier = screenModifier,
+                                            )
+                                        }
                                     AppDestination.PROGRESS ->
                                         ProgressScreen(
                                             state = progressState,
@@ -278,6 +343,7 @@ class MainActivity : ComponentActivity() {
                                             strengthState = strengthState,
                                             onStrengthExerciseSelected = strengthProgressViewModel::selectExercise,
                                             onStrengthPeriodSelected = strengthProgressViewModel::selectPeriod,
+                    onStrengthRangeSelected = strengthProgressViewModel::selectRange,
                                             onStrengthPointSelected = strengthProgressViewModel::selectPoint,
                                             onStrengthPointDismiss = strengthProgressViewModel::dismissPoint,
                                             onStrengthRefresh = strengthProgressViewModel::refresh,
@@ -328,6 +394,8 @@ class MainActivity : ComponentActivity() {
                             state = foodState, onQuantityChange = foodDiaryViewModel::changeQuantity,
                             onMealChange = foodDiaryViewModel::changeMeal, onAdd = foodDiaryViewModel::saveFood,
                             onCancel = foodDiaryViewModel::cancelProduct,
+                            onManualDraftChange = foodDiaryViewModel::changeManualDraft,
+                            onDelete = foodDiaryViewModel::deleteFood,
                         )
                     }
                 }

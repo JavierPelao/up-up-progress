@@ -90,6 +90,7 @@ internal fun <T> TrainingProgressLineChart(
     modifier: Modifier = Modifier,
     integersOnly: Boolean = false,
     selectionKey: String = "",
+    showPointValues: Boolean = false,
 ) {
     val axis = remember(entries, integersOnly) { progressChartAxis(entries.map { it.value }, integersOnly) }
     val density = LocalDensity.current
@@ -102,8 +103,14 @@ internal fun <T> TrainingProgressLineChart(
     val dates = remember(progress, labelStyle) {
         progress.points.map { textMeasurer.measure(progressPeriodLabel(it.periodStart, progress.period), labelStyle) }
     }
+    val pointLabels = remember(entries, lines, labelStyle, showPointValues) {
+        if (showPointValues) entries.map { entry ->
+            textMeasurer.measure(formatProgressNumber(entry.value), labelStyle.copy(color = lines[entry.line].color))
+        } else emptyList()
+    }
     val axisWidth = with(density) { axisLabels.maxOf { it.size.width }.toDp() + 8.dp }
-    val spacing = maxOf(72.dp, with(density) { (dates.maxOfOrNull { it.size.width } ?: 0).toDp() + 16.dp })
+    val widestLabel = maxOf(dates.maxOfOrNull { it.size.width } ?: 0, pointLabels.maxOfOrNull { it.size.width } ?: 0)
+    val spacing = maxOf(72.dp, with(density) { widestLabel.toDp() + 16.dp })
     val plotHeight = 208.dp
     val labelsHeight = with(density) { (dates.maxOfOrNull { it.size.height } ?: 0).toDp() + 12.dp }
     val scroll = rememberScrollState()
@@ -115,7 +122,10 @@ internal fun <T> TrainingProgressLineChart(
         val width = maxOf(viewport, spacing * progress.points.size.coerceAtLeast(1))
         val widthPx = with(density) { width.toPx() }
         val heightPx = with(density) { plotHeight.toPx() }
-        val paddingPx = with(density) { 12.dp.toPx() }
+        val paddingPx = with(density) {
+            maxOf(12.dp.toPx(), (pointLabels.maxOfOrNull { it.size.height } ?: 0) + 10.dp.toPx())
+                .coerceAtMost(heightPx / 3f)
+        }
         val columnPx = widthPx / progress.points.size.coerceAtLeast(1)
         val touchRadius = with(density) { 24.dp.toPx() }
         fun y(value: Double): Float =
@@ -174,6 +184,16 @@ internal fun <T> TrainingProgressLineChart(
                                     lineTo(center.x, center.y + r); lineTo(center.x - r, center.y); close()
                                 }
                                 drawPath(diamond, line.color, style = Stroke(2.dp.toPx()))
+                            }
+                        }
+                        if (showPointValues) {
+                            positions.forEachIndexed { index, position ->
+                                val label = pointLabels[index]
+                                val x = (position.offset.x - label.size.width / 2f)
+                                    .coerceIn(0f, (widthPx - label.size.width).coerceAtLeast(0f))
+                                val y = if (position.entry.line == 0) position.offset.y + 8.dp.toPx()
+                                    else position.offset.y - 8.dp.toPx() - label.size.height
+                                drawText(label, topLeft = Offset(x, y.coerceIn(0f, heightPx - label.size.height)))
                             }
                         }
                         dates.forEachIndexed { index, label ->

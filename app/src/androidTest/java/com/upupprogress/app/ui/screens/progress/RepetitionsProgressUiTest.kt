@@ -66,6 +66,8 @@ class RepetitionsProgressUiTest {
             }
         }
         compose.runOnIdle { model.activate("test"); model.refresh() }
+        compose.waitUntil(10_000) { model.uiState.value.exercises.isNotEmpty() }
+        compose.runOnIdle { model.selectExercise(model.uiState.value.exercises.first().id) }
         awaitProgress()
     }
 
@@ -117,7 +119,7 @@ class RepetitionsProgressUiTest {
 
     @Test fun globalExerciseAndMonthlySelectorsUpdateBothChartsAndTheWeightOptions() {
         showSample()
-        compose.onNodeWithText("Mensual").performClick()
+        compose.onNodeWithText("Año").performClick()
         awaitProgress()
         compose.onNodeWithTag("strength-period-2026-10-01").assertExists()
         showCard(1)

@@ -50,12 +50,30 @@ class FoodDiaryViewModelTest {
             lookupGate?.await()
             return product
         }
+        var updates = 0
+        var deletes = 0
+        override suspend fun update(entry: FoodEntry, quantity: BigDecimal, meal: MealType): FoodEntry {
+            updates++
+            saveGate?.await()
+            check(entry.userId == actor)
+            val updated = entry.copy(quantity = quantity, meal = meal)
+            entries[entries.indexOfFirst { it.id == entry.id }] = updated
+            if (loseResponse) throw IOException("response lost")
+            return updated
+        }
+        override suspend fun delete(entry: FoodEntry) {
+            deletes++
+            saveGate?.await()
+            check(entry.userId == actor)
+            entries.removeAll { it.id == entry.id }
+            if (loseResponse) throw IOException("response lost")
+        }
         override suspend fun record(request: FoodEntryRequest): FoodEntry {
             requests.add(request)
             saveGate?.await()
             val entry = entries.firstOrNull { it.id == request.id } ?: FoodEntry(
-                request.id, request.userId, "product", request.date, request.meal, request.quantity, request.unit,
-                "Pan guardado", product.perHundred,
+                request.id, request.userId, request.manualProduct?.id ?: request.catalogProductId ?: "product", request.date, request.meal, request.quantity, request.unit,
+                request.manualProduct?.name ?: "Pan guardado", request.manualProduct?.perHundred ?: product.perHundred,
             ).also { entries.add(it) }
             if (loseResponse) throw IOException("response lost")
             return entry
@@ -64,6 +82,250 @@ class FoodDiaryViewModelTest {
 
     private fun entry(day: LocalDate = date) = FoodEntry("old", "owner", "p", day, MealType.BREAKFAST,
         BigDecimal("100"), "g", "Antes", product.perHundred)
+
+    @Test fun returningToTheSectionResetsHistoryToTodayButKeepsAnOpenFoodDraft() = runTest {
+        val repo = FakeRepository(product)
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.selectDate(date.minusDays(3)); advanceUntilIdle()
+        vm.returnToToday(); advanceUntilIdle()
+        assertEquals(date, vm.uiState.value.selectedDate)
+        assertEquals(date, vm.uiState.value.selectedDay!!.date)
+        vm.selectDate(date.minusDays(2)); advanceUntilIdle()
+        vm.openAddFood()
+        vm.startManual()
+        val target = vm.uiState.value.pendingDate
+        vm.returnToToday(); advanceUntilIdle()
+        assertEquals(date.minusDays(2), vm.uiState.value.selectedDate)
+        assertEquals(target, vm.uiState.value.pendingDate)
+        assertNotNull(vm.uiState.value.manualDraft)
+        vm.closeAddFood()
+        vm.returnToToday(); advanceUntilIdle()
+        assertEquals(date, vm.uiState.value.selectedDate)
+        assertTrue(repo.requests.isEmpty())
+        vm.clear()
+    }
+
+    @Test fun editingUsesSnapshotsAndUpdatesTodayAndMealWithoutCreatingProducts() = runTest {
+        val repo = FakeRepository(product).apply { entries.add(entry()) }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        assertEquals("Antes", vm.uiState.value.product!!.name)
+        vm.changeQuantity("50"); vm.changeMeal(MealType.DINNER)
+        vm.saveFood(); advanceUntilIdle()
+        val saved = vm.uiState.value.selectedDay!!.entries.single()
+        assertEquals(MealType.DINNER, saved.meal)
+        assertEquals(BigDecimal("64.00"), vm.uiState.value.today!!.consumed.calories)
+        assertEquals(product.perHundred, saved.perHundred)
+        assertNull(vm.uiState.value.editingEntry)
+        assertEquals(0, repo.lookups)
+        assertTrue(repo.requests.isEmpty())
+    }
+
+    @Test fun editingPastDayAndCancellingDoNotWriteOrChangeToday() = runTest {
+        val repo = FakeRepository(product).apply { entries.add(entry(date.minusDays(1))); entries.add(entry().copy(id = "today")) }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.selectDate(date.minusDays(1)); advanceUntilIdle()
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        vm.changeQuantity("20")
+        vm.cancelProduct()
+        assertEquals(0, repo.updates)
+        assertEquals(BigDecimal("128.00"), vm.uiState.value.today!!.consumed.calories)
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        vm.changeQuantity("0"); vm.saveFood(); advanceUntilIdle()
+        assertEquals(0, repo.updates)
+        vm.changeQuantity("25"); vm.saveFood(); advanceUntilIdle()
+        assertEquals(BigDecimal("32.00"), vm.uiState.value.selectedDay!!.consumed.calories)
+        assertEquals(BigDecimal("128.00"), vm.uiState.value.today!!.consumed.calories)
+    }
+
+    @Test fun deletingLastFoodRemovesTotalsAndWeeklyDotAfterConfirmation() = runTest {
+        val repo = FakeRepository(product).apply { entries.add(entry()); saveGate = CompletableDeferred() }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        vm.deleteFood(); runCurrent()
+        vm.deleteFood(); vm.cancelProduct()
+        assertEquals(1, repo.deletes)
+        assertEquals(1, vm.uiState.value.selectedDay!!.entries.size)
+        repo.saveGate!!.complete(Unit); advanceUntilIdle()
+        assertTrue(vm.uiState.value.selectedDay!!.entries.isEmpty())
+        assertTrue(vm.uiState.value.today!!.entries.isEmpty())
+        assertFalse(date in vm.uiState.value.recordedDates)
+        assertNull(vm.uiState.value.pendingDate)
+    }
+
+    @Test fun failedChangesStayFrozenForRetryAndSignOutClearsTheEditor() = runTest {
+        val repo = FakeRepository(product).apply { entries.add(entry()); loseResponse = true }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        vm.changeQuantity("50"); vm.saveFood(); advanceUntilIdle()
+        assertNotNull(vm.uiState.value.dialogError)
+        vm.changeQuantity("75"); vm.deleteFood(); advanceUntilIdle()
+        assertEquals("50", vm.uiState.value.quantity)
+        assertEquals(0, repo.deletes)
+        repo.loseResponse = false
+        vm.saveFood(); advanceUntilIdle()
+        assertEquals(BigDecimal("64.00"), vm.uiState.value.today!!.consumed.calories)
+        vm.editFood(vm.uiState.value.selectedDay!!.entries.single())
+        repo.loseResponse = true
+        vm.deleteFood(); advanceUntilIdle()
+        vm.saveFood(); advanceUntilIdle()
+        assertEquals(2, repo.updates)
+        repo.loseResponse = false
+        vm.deleteFood(); advanceUntilIdle()
+        assertTrue(vm.uiState.value.today!!.entries.isEmpty())
+        vm.clear()
+        assertNull(vm.uiState.value.editingEntry)
+    }
+
+    @Test fun anotherOwnersEntryCannotOpenTheEditor() = runTest {
+        val repo = FakeRepository(product).apply { entries.add(entry()) }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.editFood(entry().copy(userId = "other"))
+        assertNull(vm.uiState.value.editingEntry)
+        assertNull(vm.uiState.value.pendingDate)
+    }
+
+    @Test fun addFoodPagePreservesTheDateAndCancelKeepsThePageOpen() = runTest {
+        val repo = FakeRepository(product)
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.selectDate(date.minusDays(3)); advanceUntilIdle()
+        vm.openAddFood()
+        assertTrue(vm.uiState.value.showAddFood)
+        vm.startManual()
+        vm.cancelProduct()
+        assertTrue(vm.uiState.value.showAddFood)
+        assertEquals(date.minusDays(3), vm.uiState.value.selectedDate)
+        vm.closeAddFood()
+        assertFalse(vm.uiState.value.showAddFood)
+        assertEquals(date.minusDays(3), vm.uiState.value.selectedDate)
+        assertTrue(repo.requests.isEmpty())
+        vm.openAddFood()
+        vm.clear()
+        assertFalse(vm.uiState.value.showAddFood)
+    }
+
+    @Test fun addFoodPageClosesOnlyAfterAConfirmedSave() = runTest {
+        val repo = FakeRepository(product).apply {
+            saveGate = CompletableDeferred()
+            loseResponse = true
+        }
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.openAddFood()
+        vm.startScan(); vm.barcodeScanned(product.barcode); advanceUntilIdle()
+        vm.saveFood(); runCurrent()
+        vm.closeAddFood()
+        assertTrue(vm.uiState.value.isSaving)
+        assertTrue(vm.uiState.value.showAddFood)
+        repo.saveGate!!.complete(Unit); advanceUntilIdle()
+        assertNotNull(vm.uiState.value.dialogError)
+        assertTrue(vm.uiState.value.showAddFood)
+        repo.loseResponse = false
+        vm.saveFood(); advanceUntilIdle()
+        assertFalse(vm.uiState.value.showAddFood)
+        assertNull(vm.uiState.value.pendingDate)
+        assertEquals(1, repo.entries.size)
+        assertEquals(1, vm.uiState.value.selectedDay!!.entries.size)
+    }
+
+    @Test fun selectedCatalogProductUsesIdAndDoesNotLeakIntoTheNextScan() = runTest {
+        val repo = FakeRepository(product)
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.selectDate(date.minusDays(1)); advanceUntilIdle()
+        vm.selectSearchProduct(FoodSearchItem(product.copy(id = "catalog", barcode = null), FoodSearchSource.CATALOG))
+        assertTrue(repo.requests.isEmpty())
+        vm.saveFood(); advanceUntilIdle()
+        val request = repo.requests.single()
+        assertEquals("catalog", request.catalogProductId)
+        assertNull(request.barcode); assertNull(request.manualProduct)
+        assertEquals(date.minusDays(1), request.date)
+        vm.startScan(); vm.barcodeScanned(product.barcode); advanceUntilIdle()
+        assertNull(vm.uiState.value.catalogProductId)
+        vm.saveFood(); advanceUntilIdle()
+        assertNull(repo.requests.last().catalogProductId)
+        assertEquals(product.barcode, repo.requests.last().barcode)
+    }
+
+    @Test fun manualFoodKeepsProductAndEntryIdsAcrossRetriesAndRecordsTheSelectedDate() = runTest {
+        val repo = FakeRepository(product)
+        var ids = 0
+        val vm = FoodDiaryViewModel(repo, { date }, { "manual-${++ids}" })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.selectDate(date.minusDays(1)); advanceUntilIdle()
+        vm.startManual()
+        vm.saveFood()
+        assertTrue(repo.requests.isEmpty())
+        val draft = vm.uiState.value.manualDraft!!.copy(name = "Pan", brand = "Marca",
+            calories = "128", protein = "6,4", carbs = "21,3", fat = "1,5", contributionRequested = true)
+        vm.changeManualDraft(draft)
+        vm.changeQuantity("50"); vm.changeMeal(MealType.LUNCH)
+        repo.loseResponse = true
+        vm.saveFood(); advanceUntilIdle()
+        val first = repo.requests.single()
+        assertNull(first.barcode)
+        assertTrue(first.contributionRequested)
+        assertEquals("owner", first.userId)
+        assertEquals("manual-1", first.manualProduct!!.id)
+        assertEquals("manual-2", first.id)
+        assertEquals(date.minusDays(1), first.date)
+        assertEquals(MealType.LUNCH, first.meal)
+        assertEquals(0, repo.lookups)
+        vm.changeManualDraft(draft.copy(name = "Otro")); vm.changeQuantity("200")
+        assertEquals(draft, vm.uiState.value.manualDraft)
+        assertEquals("50", vm.uiState.value.quantity)
+        repo.loseResponse = false
+        vm.saveFood(); advanceUntilIdle()
+        assertEquals(listOf(first, first), repo.requests)
+        assertEquals(1, repo.entries.size)
+        assertNull(vm.uiState.value.manualDraft)
+        assertEquals(BigDecimal("64.00"), vm.uiState.value.selectedDay!!.consumed.calories)
+        assertTrue(vm.uiState.value.today!!.entries.isEmpty())
+        assertTrue(date.minusDays(1) in vm.uiState.value.recordedDates)
+    }
+
+    @Test fun sharingRequiresBrandAndNoAllowsSavingWithoutBrand() = runTest {
+        val repo = FakeRepository(product)
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.startManual()
+        assertFalse(vm.uiState.value.manualDraft!!.contributionRequested)
+        val draft = vm.uiState.value.manualDraft!!.copy(name = "Agua", calories = "0",
+            protein = "0", carbs = "0", fat = "0", contributionRequested = true)
+        vm.changeManualDraft(draft)
+        vm.saveFood(); advanceUntilIdle()
+        assertTrue(repo.requests.isEmpty())
+        assertFalse(vm.uiState.value.manualDraft!!.canRecord)
+        vm.changeManualDraft(draft.copy(contributionRequested = false))
+        vm.saveFood(); advanceUntilIdle()
+        assertFalse(repo.requests.single().contributionRequested)
+        assertNull(repo.requests.single().manualProduct!!.brand)
+    }
+
+    @Test fun cancellingManualFoodAndChangingAccountClearsTheDraftWithoutSaving() = runTest {
+        val repo = FakeRepository(product)
+        val vm = FoodDiaryViewModel(repo, { date })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.startManual()
+        vm.changeManualDraft(vm.uiState.value.manualDraft!!.copy(name = "Arroz"))
+        vm.cancelProduct()
+        assertNull(vm.uiState.value.manualDraft)
+        assertNull(vm.uiState.value.pendingDate)
+        assertTrue(repo.requests.isEmpty())
+        vm.startManual()
+        assertEquals("", vm.uiState.value.manualDraft!!.name)
+        vm.clear()
+        assertNull(vm.uiState.value.manualDraft)
+        assertTrue(repo.entries.isEmpty())
+        assertEquals(0, repo.lookups)
+    }
 
     @Test fun weeklyIndicatorsFollowRecordsSavingWeekChangesAndSignOut() = runTest {
         val repo = FakeRepository(product).apply {

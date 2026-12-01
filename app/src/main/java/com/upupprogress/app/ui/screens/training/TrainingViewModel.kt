@@ -35,6 +35,11 @@ data class TrainingUiState(
     val catalog: List<ExerciseCatalogItem> = emptyList(),
     val sessions: List<WorkoutSession> = emptyList(),
     val todaySessions: List<WorkoutSession> = emptyList(),
+    val recordedDates: Set<LocalDate> = emptySet(),
+    val weekError: String? = null,
+    val previousWeekHistory: Map<String, List<ExerciseSetRecord>> = emptyMap(),
+    val isLoadingPreviousWeek: Boolean = false,
+    val previousWeekError: String? = null,
     val activeSessionId: String? = null,
     val viewedRoutineId: String? = null,
     val selectedDate: LocalDate = LocalDate.now(),
@@ -46,6 +51,7 @@ data class TrainingUiState(
     val draftLocked: Boolean = false,
     val error: String? = null,
     val changingRoutine: Boolean = false,
+    val browsingLibrary: Boolean = false,
     val confirmRoutineId: String? = null,
     val selectionRequest: RoutineSelectionRequest? = null,
     val confirmDiscard: Boolean = false,
@@ -53,11 +59,15 @@ data class TrainingUiState(
     val editingRoutineId: String? = null,
     val confirmArchiveId: String? = null,
     val pendingArchiveId: String? = null,
+    val pendingFinishSessionId: String? = null,
+    val confirmCancelSessionId: String? = null,
+    val pendingCancelSessionId: String? = null,
 ) {
     val activeSession: WorkoutSession? get() = sessions.firstOrNull { it.id == activeSessionId }
     val viewedRoutine: RoutinePlan? get() = routines.firstOrNull { it.id == viewedRoutineId }
-    val pendingSeries: Boolean get() = inputs.values.any { it.dirty || it.saving }
-    val canChooseRoutine: Boolean get() = selectedDate == today && !isBusy && !isLoading &&
+    val pendingSeries: Boolean get() = pendingCancelSessionId != null || pendingFinishSessionId != null || inputs.values.any { it.dirty || it.saving }
+    val hasFinishedTrainingToday: Boolean get() = (sessions + todaySessions).any { it.performedOn == today.toString() && it.isFinished }
+    val canChooseRoutine: Boolean get() = selectedDate == today && !hasFinishedTrainingToday && !isBusy && !isLoading &&
         !pendingSeries && selectionRequest == null && pendingArchiveId == null && !isManagingRoutines && error == null
     val canManageRoutines: Boolean get() = selectedDate == today && !isBusy && !isLoading &&
         !pendingSeries && selectionRequest == null && pendingArchiveId == null
@@ -75,7 +85,11 @@ class TrainingViewModel internal constructor(
     val uiState = mutableState.asStateFlow()
     private var owner: String? = null
     private var loadJob: Job? = null
+    private var weekJob: Job? = null
+    private var previousWeekJob: Job? = null
+    private var previousWeekKey: String? = null
     private var operationJob: Job? = null
+    private var openFinishedLibraryOnLoad = false
     private val seriesJobs = mutableMapOf<String, Job>()
 
     private inline fun <reified T> restored(key: String): T? =
@@ -88,6 +102,7 @@ class TrainingViewModel internal constructor(
         if (!sameOwner) clearSaved()
         owner = userId
         saved["trainingOwner"] = userId
+        openFinishedLibraryOnLoad = true
         val date = if (sameOwner) saved.get<String>("trainingDate")?.let {
             runCatching { LocalDate.parse(it) }.getOrNull()?.takeIf { it <= todayDate() }
         } else null
@@ -102,8 +117,12 @@ class TrainingViewModel internal constructor(
             activeSessionId = if (sameOwner) saved["trainingSession"] else null,
             viewedRoutineId = if (sameOwner) saved["trainingViewedRoutine"] else null,
             isManagingRoutines = sameOwner && saved.get<Boolean>("trainingManaging") == true,
+            browsingLibrary = sameOwner && saved.get<Boolean>("trainingBrowsingLibrary") == true,
             editingRoutineId = if (sameOwner) saved["trainingEditing"] else null,
             pendingArchiveId = if (sameOwner) saved["trainingArchive"] else null,
+            pendingFinishSessionId = if (sameOwner) saved["trainingFinish"] else null,
+            pendingCancelSessionId = if (sameOwner) saved["trainingCancel"] else null,
+            changingRoutine = sameOwner && saved.get<String>("trainingCancel") != null,
             selectionRequest = if (sameOwner) restored("trainingSelection") else null,
             page = if (sameOwner) runCatching { TrainingPage.valueOf(saved.get<String>("trainingPage").orEmpty()) }.getOrDefault(TrainingPage.LIBRARY)
                 else TrainingPage.LIBRARY,
@@ -117,13 +136,15 @@ class TrainingViewModel internal constructor(
     }
 
     private fun cancelJobs() {
-        loadJob?.cancel(); operationJob?.cancel()
+        loadJob?.cancel(); weekJob?.cancel(); previousWeekJob?.cancel(); operationJob?.cancel()
+        previousWeekKey = null
+        openFinishedLibraryOnLoad = false
         seriesJobs.values.forEach { it.cancel() }; seriesJobs.clear()
     }
 
     private fun clearSaved() {
         listOf("trainingOwner", "trainingDate", "trainingInputs", "trainingDraft", "trainingDraftLocked",
-            "trainingSession", "trainingPage", "trainingSelection", "trainingViewedRoutine", "trainingManaging", "trainingEditing", "trainingArchive").forEach { saved.remove<Any>(it) }
+            "trainingSession", "trainingPage", "trainingSelection", "trainingViewedRoutine", "trainingManaging", "trainingEditing", "trainingArchive", "trainingFinish", "trainingCancel", "trainingBrowsingLibrary").forEach { saved.remove<Any>(it) }
     }
 
     private fun persist() {
@@ -132,13 +153,23 @@ class TrainingViewModel internal constructor(
             state = state.copy(todaySessions = state.sessions)
             mutableState.value = state
         }
+        if (!state.isLoading && state.error == null) {
+            val trained = state.sessions.any { session -> session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } } }
+            state = state.copy(recordedDates = if (trained) state.recordedDates + state.selectedDate
+                else state.recordedDates - state.selectedDate)
+            mutableState.value = state
+        }
+        syncPreviousWeekHistory()
         saved["trainingPage"] = state.page.name
         saved["trainingDate"] = state.selectedDate.toString()
         saved["trainingSession"] = state.activeSessionId
         saved["trainingViewedRoutine"] = state.viewedRoutineId
         saved["trainingManaging"] = state.isManagingRoutines
+        saved["trainingBrowsingLibrary"] = state.browsingLibrary
         saved["trainingEditing"] = state.editingRoutineId
         saved["trainingArchive"] = state.pendingArchiveId
+        saved["trainingFinish"] = state.pendingFinishSessionId
+        saved["trainingCancel"] = state.pendingCancelSessionId
         saved["trainingDraft"] = json.encodeToString(state.draft)
         saved["trainingDraftLocked"] = state.draftLocked
         saved["trainingInputs"] = json.encodeToString(state.inputs)
@@ -154,8 +185,11 @@ class TrainingViewModel internal constructor(
         val user = owner ?: return
         if (mutableState.value.isBusy || (mutableState.value.sessions.isNotEmpty() && mutableState.value.pendingSeries)) return
         loadJob?.cancel()
+        previousWeekJob?.cancel()
+        previousWeekKey = null
         val date = mutableState.value.selectedDate
         mutableState.value = mutableState.value.copy(isLoading = true, error = null)
+        refreshRecordedDates(user, date)
         loadJob = viewModelScope.launch {
             try {
                 val routines = withTimeout(30_000L) { repository.loadRoutines() }
@@ -174,9 +208,15 @@ class TrainingViewModel internal constructor(
                 val validIds = sessions.flatMap { it.exercises }.map { it.id }.toSet()
                 val viewedRoutineId = current.viewedRoutineId?.takeIf { id -> routines.any { it.id == id } }
                 val hasVisibleSession = active != null && (date == currentDate || active.hasRecordedData)
+                val restoreFinishedLibrary = openFinishedLibraryOnLoad && date == currentDate &&
+                    active?.isFinished == true && !current.pendingSeries && current.selectionRequest == null &&
+                    current.pendingArchiveId == null && !current.isManagingRoutines &&
+                    current.page in setOf(TrainingPage.LIBRARY, TrainingPage.WORKOUT)
                 val page = when {
-                    current.page == TrainingPage.LIBRARY && !current.changingRoutine && !current.isManagingRoutines &&
-                        current.selectionRequest == null && hasVisibleSession &&
+                    restoreFinishedLibrary -> TrainingPage.LIBRARY
+                    current.page == TrainingPage.LIBRARY && !current.browsingLibrary && !current.changingRoutine && !current.isManagingRoutines &&
+                        current.selectionRequest == null && current.pendingCancelSessionId == null && hasVisibleSession &&
+                        (date != currentDate || !active.isFinished) &&
                         (date == currentDate || sessions.count { it.hasRecordedData } == 1) -> TrainingPage.WORKOUT
                     current.page == TrainingPage.WORKOUT && !hasVisibleSession -> TrainingPage.LIBRARY
                     current.page == TrainingPage.ROUTINE_DETAILS && viewedRoutineId == null -> TrainingPage.LIBRARY
@@ -185,13 +225,109 @@ class TrainingViewModel internal constructor(
                 mutableState.value = current.copy(
                     sessions = sessions, todaySessions = todaySessions, activeSessionId = active?.id, isLoading = false,
                     today = currentDate, page = page, viewedRoutineId = viewedRoutineId,
+                    browsingLibrary = restoreFinishedLibrary || current.browsingLibrary,
                     inputs = current.inputs.filterKeys { it.substringBefore(':') in validIds },
                 )
+                openFinishedLibraryOnLoad = false
                 persist()
             } catch (error: CancellationException) {
                 if (error is TimeoutCancellationException) fail("No se pudo actualizar el entrenamiento.") else throw error
             } catch (error: Exception) { if (owner == user) fail(trainingMessage(error)) }
         }
+    }
+
+    private fun refreshRecordedDates(user: String, date: LocalDate) {
+        weekJob?.cancel()
+        val start = date.minusDays(date.dayOfWeek.value - 1L)
+        val end = minOf(start.plusDays(6), todayDate())
+        mutableState.value = mutableState.value.copy(
+            recordedDates = mutableState.value.recordedDates.filter { it in start..end }.toSet(), weekError = null,
+        )
+        weekJob = viewModelScope.launch {
+            try {
+                var dates = withTimeout(30_000L) { repository.loadTrainingDates(start, end) }
+                ensureOwner(user)
+                val state = mutableState.value
+                if (state.selectedDate != date) return@launch
+                if (!state.isLoading && state.error == null) {
+                    val trained = state.sessions.any { session ->
+                        session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } }
+                    }
+                    dates = if (trained) dates + date else dates - date
+                }
+                mutableState.value = state.copy(recordedDates = dates, weekError = null)
+            } catch (error: CancellationException) {
+                if (error is TimeoutCancellationException && owner == user)
+                    mutableState.value = mutableState.value.copy(weekError = "No se pudieron actualizar los días entrenados.")
+                else throw error
+            } catch (_: Exception) {
+                if (owner == user) mutableState.value = mutableState.value.copy(
+                    weekError = "No se pudieron actualizar los días entrenados.",
+                )
+            }
+        }
+    }
+
+    fun retryPreviousWeekHistory() {
+        previousWeekKey = null
+        syncPreviousWeekHistory()
+    }
+
+    private fun syncPreviousWeekHistory() {
+        val user = owner ?: return
+        val state = mutableState.value
+        val session = state.activeSession
+        val ids = session?.exercises?.map { it.exerciseId }?.distinct()?.sorted().orEmpty()
+        if (session == null || ids.isEmpty()) {
+            previousWeekJob?.cancel()
+            previousWeekKey = null
+            mutableState.value = state.copy(
+                previousWeekHistory = emptyMap(), isLoadingPreviousWeek = false, previousWeekError = null,
+            )
+            return
+        }
+        val date = LocalDate.parse(session.performedOn)
+        val key = "$user|${session.id}|$date|${ids.joinToString()}"
+        if (key == previousWeekKey) return
+        previousWeekJob?.cancel()
+        previousWeekKey = key
+        val through = date.minusDays(date.dayOfWeek.value.toLong())
+        val from = through.minusDays(6)
+        mutableState.value = state.copy(
+            previousWeekHistory = emptyMap(), isLoadingPreviousWeek = true, previousWeekError = null,
+        )
+        previousWeekJob = viewModelScope.launch {
+            try {
+                // Consultas acotadas a cuatro ejercicios simultáneos; se reutiliza la paginación del historial.
+                val history = ids.chunked(4).flatMap { batch ->
+                    coroutineScope {
+                        batch.map { id -> async {
+                            id to withTimeout(30_000L) { repository.loadExerciseHistory(id, from, through) }
+                        } }.awaitAll()
+                    }
+                }.toMap()
+                ensureOwner(user)
+                if (previousWeekKey != key) return@launch
+                check(history.all { (id, records) -> records.all {
+                    it.userId == user && it.exerciseId == id && it.performedOn in from..through
+                } })
+                mutableState.value = mutableState.value.copy(
+                    previousWeekHistory = history, isLoadingPreviousWeek = false, previousWeekError = null,
+                )
+            } catch (error: CancellationException) {
+                if (error !is TimeoutCancellationException) throw error
+                if (owner == user && previousWeekKey == key) previousWeekFailed()
+            } catch (_: Exception) {
+                if (owner == user && previousWeekKey == key) previousWeekFailed()
+            }
+        }
+    }
+
+    private fun previousWeekFailed() {
+        mutableState.value = mutableState.value.copy(
+            previousWeekHistory = emptyMap(), isLoadingPreviousWeek = false,
+            previousWeekError = "No se pudo consultar la semana pasada.",
+        )
     }
 
     fun onClockChanged() {
@@ -208,31 +344,67 @@ class TrainingViewModel internal constructor(
         val state = mutableState.value
         if (date > todayDate() || state.isBusy || state.pendingSeries || state.selectionRequest != null || state.pendingArchiveId != null) return
         mutableState.value = state.copy(selectedDate = date, today = todayDate(), sessions = emptyList(),
-            activeSessionId = null, inputs = emptyMap(), page = TrainingPage.LIBRARY, changingRoutine = false)
+            activeSessionId = null, inputs = emptyMap(), page = TrainingPage.LIBRARY, changingRoutine = false, browsingLibrary = false)
         persist(); refresh()
+    }
+
+    /** Restablece la consulta al volver a la sección, conservando formularios y operaciones pendientes. */
+    fun returnToToday() {
+        val state = mutableState.value
+        if (owner == null || state.page == TrainingPage.CREATE) return
+        if (state.selectedDate != todayDate() || state.today != todayDate()) openToday()
     }
 
     fun openToday() {
         val state = mutableState.value
-        if (state.isBusy || state.selectionRequest != null || state.pendingArchiveId != null) return
+        if (state.isBusy || state.selectionRequest != null || state.pendingArchiveId != null || state.pendingCancelSessionId != null) return
         if (state.pendingSeries) {
             mutableState.value = state.copy(page = TrainingPage.WORKOUT)
             persist()
             return
         }
-        val session = state.todaySessions.firstOrNull()
+        val currentDate = todayDate()
+        val todaySessions = state.todaySessions.filter { it.performedOn == currentDate.toString() }
+        val session = todaySessions.firstOrNull()
         mutableState.value = state.copy(
-            selectedDate = todayDate(), today = todayDate(), sessions = state.todaySessions,
+            selectedDate = currentDate, today = currentDate, sessions = todaySessions,
             activeSessionId = session?.id, inputs = emptyMap(),
-            page = if (session == null) TrainingPage.LIBRARY else TrainingPage.WORKOUT,
+            page = if (session == null || session.isFinished) TrainingPage.LIBRARY else TrainingPage.WORKOUT,
             changingRoutine = false, viewedRoutineId = null, isManagingRoutines = false,
+            browsingLibrary = session?.isFinished == true,
+        )
+        persist(); refresh()
+    }
+
+    fun openRoutineLibrary() {
+        val state = mutableState.value
+        if (state.isBusy || state.isLoading || state.pendingSeries || state.selectionRequest != null ||
+            state.pendingArchiveId != null || state.activeSession?.isFinished != true) return
+        val currentDate = todayDate()
+        val todaySessions = (if (state.selectedDate == currentDate) state.sessions else state.todaySessions)
+            .filter { it.performedOn == currentDate.toString() }
+        mutableState.value = state.copy(
+            page = TrainingPage.LIBRARY, browsingLibrary = true,
+            selectedDate = currentDate, today = currentDate, sessions = todaySessions,
+            activeSessionId = todaySessions.firstOrNull { it.id == state.activeSessionId }?.id
+                ?: todaySessions.firstOrNull()?.id,
+            inputs = emptyMap(), changingRoutine = false, isManagingRoutines = false, viewedRoutineId = null,
         )
         persist(); refresh()
     }
 
     fun enterRoutines() {
         val state = mutableState.value
-        if (state.isBusy || state.page == TrainingPage.CREATE || state.selectionRequest != null || state.pendingArchiveId != null) return
+        if (state.isBusy || state.page == TrainingPage.CREATE || state.selectionRequest != null || state.pendingArchiveId != null || state.pendingCancelSessionId != null) return
+        if (state.isLoading) {
+            openFinishedLibraryOnLoad = true
+            return
+        }
+        if (state.activeSession?.isFinished == true) {
+            openRoutineLibrary()
+            return
+        }
+        if (state.browsingLibrary) return
         val session = state.activeSession ?: return
         if (state.selectedDate != state.today &&
             (!session.hasRecordedData || state.page != TrainingPage.WORKOUT)) return
@@ -242,13 +414,13 @@ class TrainingViewModel internal constructor(
 
     fun viewRoutine(id: String) {
         val state = mutableState.value
-        if (state.isBusy || state.isLoading || state.routines.none { it.id == id }) return
+        if (state.isBusy || state.isLoading || state.pendingCancelSessionId != null || state.routines.none { it.id == id }) return
         mutableState.value = state.copy(page = TrainingPage.ROUTINE_DETAILS, viewedRoutineId = id, error = null)
         persist()
     }
 
     fun startCreate() {
-        if (mutableState.value.isBusy || mutableState.value.pendingArchiveId != null || owner == null) return
+        if (mutableState.value.isBusy || mutableState.value.pendingArchiveId != null || mutableState.value.pendingCancelSessionId != null || owner == null) return
         mutableState.value = mutableState.value.copy(page = TrainingPage.CREATE, error = null)
         persist()
     }
@@ -262,7 +434,7 @@ class TrainingViewModel internal constructor(
 
     fun startEditRoutine(id: String) {
         val state = mutableState.value
-        if (!state.isManagingRoutines || !state.canManageRoutines) return
+        if (state.page != TrainingPage.LIBRARY || !state.canManageRoutines) return
         val plan = state.routines.firstOrNull { it.id == id } ?: return
         mutableState.value = state.copy(
             page = TrainingPage.CREATE, editingRoutineId = id, draftLocked = false, error = null,
@@ -343,7 +515,7 @@ class TrainingViewModel internal constructor(
                 ensureOwner(user)
                 mutableState.value = mutableState.value.copy(
                     isBusy = false, draftLocked = false, draft = RoutineDraft(), editingRoutineId = null,
-                    page = if (state.activeSession != null && !state.changingRoutine && !state.isManagingRoutines) TrainingPage.WORKOUT else TrainingPage.LIBRARY,
+                    page = if (state.activeSession != null && !state.changingRoutine && !state.isManagingRoutines && !state.browsingLibrary) TrainingPage.WORKOUT else TrainingPage.LIBRARY,
                     routines = (mutableState.value.routines.filterNot { it.id == routine.id || it.id == state.editingRoutineId } + routine),
                 )
                 persist(); refresh()
@@ -355,7 +527,7 @@ class TrainingViewModel internal constructor(
 
     fun back(): Boolean {
         val state = mutableState.value
-        if (state.isBusy) return true
+        if (state.isBusy || state.pendingCancelSessionId != null) return true
         if (state.page == TrainingPage.CREATE) {
             if (state.draft.name.isNotBlank() || state.draft.description.isNotBlank() || state.draft.exercises.isNotEmpty()) {
                 mutableState.value = state.copy(confirmDiscard = true)
@@ -366,10 +538,14 @@ class TrainingViewModel internal constructor(
             mutableState.value = state.copy(page = TrainingPage.LIBRARY, viewedRoutineId = null)
             persist(); return true
         }
-        if (state.changingRoutine || state.isManagingRoutines) {
+        if (state.isManagingRoutines && state.browsingLibrary) {
+            mutableState.value = state.copy(isManagingRoutines = false)
+            persist(); return true
+        }
+        if (state.changingRoutine || state.isManagingRoutines || state.browsingLibrary) {
             mutableState.value = state.copy(
                 page = if (state.activeSession != null) TrainingPage.WORKOUT else TrainingPage.LIBRARY,
-                changingRoutine = false, isManagingRoutines = false,
+                changingRoutine = false, isManagingRoutines = false, browsingLibrary = false,
             )
             persist(); return true
         }
@@ -380,23 +556,25 @@ class TrainingViewModel internal constructor(
     fun leaveEditor() {
         if (mutableState.value.isBusy) return
         mutableState.value = mutableState.value.copy(draft = RoutineDraft(), draftLocked = false, editingRoutineId = null,
-            page = if (mutableState.value.activeSession != null && !mutableState.value.changingRoutine && !mutableState.value.isManagingRoutines)
+            page = if (mutableState.value.activeSession != null && !mutableState.value.changingRoutine && !mutableState.value.isManagingRoutines && !mutableState.value.browsingLibrary)
                 TrainingPage.WORKOUT else TrainingPage.LIBRARY, confirmDiscard = false)
         persist(); refresh()
     }
 
     fun openSession(id: String) {
-        if (mutableState.value.isBusy) return
+        if (mutableState.value.isBusy || mutableState.value.pendingCancelSessionId != null) return
         if (mutableState.value.pendingSeries && mutableState.value.activeSessionId != id) return
         if (mutableState.value.sessions.none { it.id == id }) return
+        openFinishedLibraryOnLoad = false
         mutableState.value = mutableState.value.copy(activeSessionId = id, page = TrainingPage.WORKOUT,
-            changingRoutine = false, viewedRoutineId = null, isManagingRoutines = false, error = null)
+            changingRoutine = false, viewedRoutineId = null, isManagingRoutines = false, browsingLibrary = false, error = null)
         persist()
     }
 
     private var acknowledgedChangeSession: WorkoutSession? = null
 
     fun changeRoutine(progressConfirmed: Boolean = false) {
+        if (mutableState.value.hasFinishedTrainingToday) return
         if (mutableState.value.isBusy || mutableState.value.pendingSeries || mutableState.value.selectionRequest != null) return
         acknowledgedChangeSession = if (progressConfirmed) mutableState.value.activeSession else null
         mutableState.value = mutableState.value.copy(page = TrainingPage.LIBRARY, changingRoutine = true)
@@ -420,7 +598,7 @@ class TrainingViewModel internal constructor(
     fun confirmRoutineChange() {
         val state = mutableState.value
         val id = state.confirmRoutineId ?: return
-        if (state.isBusy || state.pendingSeries) return
+        if (!state.canChooseRoutine) return
         choose(id, state.activeSession?.id)
     }
 
@@ -436,7 +614,7 @@ class TrainingViewModel internal constructor(
         val state = mutableState.value
         val request = state.selectionRequest ?: return
         val routine = state.routines.firstOrNull { it.id == request.routineId } ?: return
-        if (state.isBusy || state.pendingSeries) return
+        if (state.isBusy || state.pendingSeries || state.hasFinishedTrainingToday) return
         loadJob?.cancel()
         mutableState.value = state.copy(isBusy = true, error = null)
         operationJob = viewModelScope.launch {
@@ -459,14 +637,16 @@ class TrainingViewModel internal constructor(
 
     fun editSeries(exerciseId: String, number: Int, weight: String? = null, reps: String? = null) {
         val state = mutableState.value
-        if (state.isBusy || state.selectionRequest != null || state.selectedDate != todayDate()) return
+        if (state.isBusy || state.selectionRequest != null || state.selectedDate != todayDate() ||
+            state.activeSession?.isFinished == true || state.pendingFinishSessionId != null || state.pendingCancelSessionId != null) return
         val exercise = state.activeSession?.exercises?.firstOrNull { it.id == exerciseId } ?: return
         if (number !in 1..exercise.plannedSets) return
         val key = "$exerciseId:$number"
         val prior = seriesInput(exercise, number)
         if (prior.saving || prior.uncertain) return
         val next = prior.copy(weight = weight ?: prior.weight, reps = reps ?: prior.reps, dirty = true, saving = false, error = null)
-        if (next.weight.length > 9 || next.reps.length > 4) return
+        if (weight != null && !weight.matches(Regex("[0-9]{0,3}([.,][0-9]{0,2})?"))) return
+        if (reps != null && !reps.matches(Regex("[0-9]{0,3}"))) return
         seriesJobs[key]?.cancel()
         mutableState.value = state.copy(inputs = state.inputs + (key to next))
         persist(); saveSeries(exerciseId, number, true)
@@ -482,6 +662,7 @@ class TrainingViewModel internal constructor(
         val user = owner ?: return
         val key = "$exerciseId:$number"
         val input = mutableState.value.inputs[key] ?: return
+        if (mutableState.value.pendingCancelSessionId != null) return
         if (!input.dirty || input.saving) return
         seriesJobs[key]?.cancel()
         seriesJobs[key] = viewModelScope.launch {
@@ -489,11 +670,7 @@ class TrainingViewModel internal constructor(
             val weight = parseTrainingWeight(input.weight)
             val reps = input.reps.toIntOrNull()?.takeIf { it in 0..TrainingInputLimits.MAX_REPS }
             if (weight == null || reps == null) {
-                updateInput(key, input.copy(error = when {
-                    weight == null -> "Peso inválido: usa hasta dos decimales."
-                    input.reps.isNotBlank() -> "Repeticiones inválidas."
-                    else -> null
-                }))
+                updateInput(key, input.copy(error = null))
                 return@launch
             }
             updateInput(key, input.copy(saving = true))
@@ -537,6 +714,7 @@ class TrainingViewModel internal constructor(
         val state = mutableState.value
         if (state.isBusy || state.pendingSeries || state.selectedDate != todayDate() || state.selectionRequest != null) return
         val exercise = state.activeSession?.exercises?.firstOrNull { it.id == exerciseId } ?: return
+        if (state.activeSession?.isFinished == true) return
         if (status !in setOf("pending", "completed", "skipped")) return
         val nextStatus = if (status == exercise.completionStatus) "pending" else status
         if (nextStatus == "completed" && exercise.plannedSets == 0) return
@@ -557,6 +735,98 @@ class TrainingViewModel internal constructor(
             } catch (error: CancellationException) {
                 if (error is TimeoutCancellationException) fail("No se pudo confirmar el estado. Actualiza el entrenamiento.") else throw error
             } catch (error: Exception) { if (owner == user) fail(trainingMessage(error)) }
+        }
+    }
+
+    fun requestCancelRoutine() {
+        val state = mutableState.value
+        val session = state.activeSession ?: return
+        if (!state.changingRoutine || state.isBusy || state.isLoading || state.pendingSeries ||
+            state.selectionRequest != null || state.pendingArchiveId != null ||
+            state.selectedDate != todayDate() || session.isFinished) return
+        mutableState.value = state.copy(confirmCancelSessionId = session.id)
+    }
+
+    fun dismissCancelRoutine() {
+        mutableState.value = mutableState.value.copy(confirmCancelSessionId = null)
+    }
+
+    fun confirmCancelRoutine() {
+        val state = mutableState.value
+        val id = state.confirmCancelSessionId ?: return
+        if (state.activeSessionId != id || state.isBusy || state.isLoading || state.pendingSeries ||
+            state.selectionRequest != null || state.selectedDate != todayDate()) return
+        mutableState.value = state.copy(confirmCancelSessionId = null, pendingCancelSessionId = id)
+        persist()
+        retryCancelRoutine()
+    }
+
+    fun retryCancelRoutine() {
+        val user = owner ?: return
+        val state = mutableState.value
+        val id = state.pendingCancelSessionId ?: return
+        if (state.isBusy || state.inputs.values.any { it.dirty || it.saving }) return
+        loadJob?.cancel()
+        weekJob?.cancel()
+        mutableState.value = state.copy(isBusy = true, isLoading = false, error = null)
+        operationJob = viewModelScope.launch {
+            try {
+                withTimeout(30_000L) { repository.cancelSession(id, state.selectedDate) }
+                ensureOwner(user)
+                acknowledgedChangeSession = null
+                mutableState.value = mutableState.value.copy(
+                    sessions = mutableState.value.sessions.filterNot { it.id == id },
+                    activeSessionId = null, inputs = emptyMap(), page = TrainingPage.LIBRARY,
+                    changingRoutine = false, isManagingRoutines = false, viewedRoutineId = null,
+                    pendingCancelSessionId = null, isBusy = false, error = null,
+                )
+                persist()
+            } catch (error: CancellationException) {
+                if (error is TimeoutCancellationException) fail("Cancelación sin confirmar. Pulsa Comprobar cancelación.")
+                else throw error
+            } catch (error: Exception) {
+                if (owner == user) fail(trainingMessage(error) + " Pulsa Comprobar cancelación.")
+            }
+        }
+    }
+
+    fun finishRoutine(confirmedPending: Boolean = false) {
+        val state = mutableState.value
+        val session = state.activeSession ?: return
+        if (state.isBusy || state.isLoading || state.pendingSeries || state.selectionRequest != null ||
+            state.selectedDate != todayDate() || session.isFinished) return
+        if (!confirmedPending && session.exercises.any { it.completionStatus == "pending" }) return
+        mutableState.value = state.copy(pendingFinishSessionId = session.id)
+        persist()
+        retryFinishRoutine()
+    }
+
+    fun retryFinishRoutine() {
+        val user = owner ?: return
+        val state = mutableState.value
+        val id = state.pendingFinishSessionId ?: return
+        val session = state.sessions.firstOrNull { it.id == id } ?: return
+        if (state.isBusy || state.inputs.values.any { it.dirty || it.saving }) return
+        loadJob?.cancel()
+        mutableState.value = state.copy(isBusy = true, error = null)
+        operationJob = viewModelScope.launch {
+            try {
+                val confirmed = withTimeout(30_000L) {
+                    repository.finishSession(id, LocalDate.parse(session.performedOn), state.routines)
+                }
+                ensureOwner(user)
+                check(confirmed.id == id && confirmed.isFinished)
+                mutableState.value = mutableState.value.copy(
+                    sessions = mutableState.value.sessions.map { if (it.id == id) confirmed else it },
+                    pendingFinishSessionId = null, isBusy = false, error = null,
+                )
+                persist()
+            } catch (error: CancellationException) {
+                if (error is TimeoutCancellationException) fail("Finalización sin confirmar. Pulsa Comprobar finalización.")
+                else throw error
+            } catch (error: Exception) {
+                if (owner == user) fail(trainingMessage(error) + " Pulsa Comprobar finalización.")
+            }
         }
     }
 

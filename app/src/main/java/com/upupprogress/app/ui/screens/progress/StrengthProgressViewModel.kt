@@ -47,6 +47,8 @@ data class StrengthProgressUiState(
     val exercises: List<RecordedExercise> = emptyList(),
     val selectedExerciseId: String? = null,
     val period: TrainingPeriod = TrainingPeriod.WEEK,
+    val selectedRange: LocalDate? = null,
+    val historyThrough: LocalDate? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
     val progress: TrainingProgress? = null,
@@ -108,9 +110,10 @@ class StrengthProgressViewModel internal constructor(
                 val exercises = withTimeout(30_000) { repository.loadRecordedExercises(through) }
                 ensureOwner(user)
                 if (version != requestVersion) return@launch
-                val selected = exercises.firstOrNull { it.id == priorSelection } ?: exercises.firstOrNull()
+                val selected = exercises.firstOrNull { it.id == priorSelection }
                 mutableState.value = mutableState.value.copy(
                     exercises = exercises, selectedExerciseId = selected?.id, isLoading = selected != null,
+                    historyThrough = through,
                     selectedWeightKg = if (selected == null) null else mutableState.value.selectedWeightKg,
                 )
                 loadedThrough = through
@@ -125,15 +128,35 @@ class StrengthProgressViewModel internal constructor(
         val state = mutableState.value
         if (state.exercises.none { it.id == id } || state.selectedExerciseId == id) return
         mutableState.value = state.copy(selectedExerciseId = id, selectedPoint = null,
-            selectedRepetitionsPoint = null, progress = null, error = null)
+            selectedRange = null, selectedRepetitionsPoint = null, progress = null, error = null)
         loadSelectedHistory()
     }
 
     fun selectPeriod(period: TrainingPeriod) {
         if (mutableState.value.period == period) return
-        mutableState.value = mutableState.value.copy(period = period, selectedPoint = null,
+        val state = mutableState.value
+        val first = state.exercises.firstOrNull { it.id == state.selectedExerciseId }?.firstPerformedOn
+        val range = state.selectedRange?.let {
+            if (period == TrainingPeriod.WEEK) maxOf(it.withDayOfMonth(1), first?.withDayOfMonth(1) ?: it)
+            else it.withDayOfYear(1)
+        }
+        mutableState.value = mutableState.value.copy(period = period, selectedRange = range, selectedPoint = null,
             selectedRepetitionsPoint = null, progress = null, isRepetitionsLoading = false)
         if (cachedExerciseId == mutableState.value.selectedExerciseId && cachedExerciseId != null) recalculate()
+    }
+
+    /** Selecciona un mes o un año sin volver a consultar el historial remoto. */
+    fun selectRange(date: LocalDate) {
+        val state = mutableState.value
+        val through = state.historyThrough ?: return
+        val exercise = state.exercises.firstOrNull { it.id == state.selectedExerciseId } ?: return
+        val start = if (state.period == TrainingPeriod.WEEK) date.withDayOfMonth(1) else date.withDayOfYear(1)
+        val first = if (state.period == TrainingPeriod.WEEK) exercise.firstPerformedOn.withDayOfMonth(1)
+            else exercise.firstPerformedOn.withDayOfYear(1)
+        if (start < first || start > through || state.selectedRange == start) return
+        mutableState.value = state.copy(selectedRange = start, selectedPoint = null,
+            selectedRepetitionsPoint = null, progress = null)
+        if (cachedExerciseId == state.selectedExerciseId && cachedExerciseId != null) recalculate()
     }
 
     fun selectWeight(weightKg: BigDecimal) {
@@ -202,6 +225,18 @@ class StrengthProgressViewModel internal constructor(
                 cachedExerciseId = selected.id
                 cachedHistory = records
                 loadedThrough = through
+                // Si el usuario aún no eligió una fecha, abrir el período del último registro válido.
+                val state = mutableState.value
+                if (state.selectedRange == null) {
+                    val latest = records.asSequence().filter { record ->
+                        record.userId == user && record.exerciseId == selected.id &&
+                            record.performedOn in selected.firstPerformedOn..through &&
+                            record.set.number > 0 && record.set.reps > 0 &&
+                            record.set.weightKg.toBigDecimalOrNull()?.signum()?.let { it >= 0 } == true
+                    }.maxOfOrNull { it.performedOn } ?: through
+                    mutableState.value = state.copy(selectedRange =
+                        if (state.period == TrainingPeriod.WEEK) latest.withDayOfMonth(1) else latest.withDayOfYear(1))
+                }
                 recalculate()
             } catch (error: CancellationException) {
                 if (error is TimeoutCancellationException) fail(user, version) else throw error
@@ -221,15 +256,21 @@ class StrengthProgressViewModel internal constructor(
         calculationJob = viewModelScope.launch {
             try {
                 val result = withContext(calculationDispatcher) {
+                    val from = state.selectedRange ?: selected.firstPerformedOn
+                    val rangeEnd = state.selectedRange?.let {
+                        if (state.period == TrainingPeriod.WEEK) it.plusMonths(1).minusDays(1)
+                        else it.plusYears(1).minusDays(1)
+                    } ?: through
                     val base = TrainingProgressCalculator.calculate(
-                        records, user, selected.id, selected.firstPerformedOn, through, state.period,
+                        records, user, selected.id, from, minOf(rangeEnd, through), state.period,
                     )
                     val weight = base.availableWeightsKg.firstOrNull { state.selectedWeightKg?.compareTo(it) == 0 }
                         ?: base.availableWeightsKg.firstOrNull()
                     TrainingProgressCalculator.withSelectedWeight(base, weight)
                 }
                 ensureOwner(user)
-                if (version != requestVersion || mutableState.value.period != state.period) return@launch
+                if (version != requestVersion || mutableState.value.period != state.period ||
+                    mutableState.value.selectedRange != state.selectedRange) return@launch
                 mutableState.value = mutableState.value.copy(isLoading = false, isRepetitionsLoading = false,
                     progress = result, selectedWeightKg = result.selectedWeightKg)
             } catch (error: CancellationException) { throw error }

@@ -16,6 +16,39 @@ class FoodDiaryTest {
     private val date = LocalDate.of(2026, 11, 8)
     private val bread = FoodNutrients(BigDecimal("128"), BigDecimal("6.40"), BigDecimal("21.30"), BigDecimal("1.50"))
 
+    @Test fun manualFoodRequiresExplicitNutrientsAndAllowsZeroWithDecimalComma() {
+        val empty = ManualFoodDraft("product")
+        assertFalse(empty.toProduct().canRecord)
+        assertFalse(empty.copy(name = "Agua", calories = "0", protein = "0", carbs = "0").toProduct().canRecord)
+        val food = empty.copy(name = "  Leche  ", brand = "  Marca  ", basis = NutritionBasis.PER_100_MILLILITERS,
+            calories = "80", protein = "3,2", carbs = "4,8", fat = "0").toProduct()
+        assertTrue(food.canRecord)
+        assertNull(food.barcode)
+        assertEquals("Leche", food.name)
+        assertEquals("Marca", food.brand)
+        assertEquals(BigDecimal("200.00"), food.perHundred.forQuantity(BigDecimal("250")).calories)
+        assertEquals(BigDecimal("8.00"), food.perHundred.forQuantity(BigDecimal("250")).protein)
+        assertEquals(BigDecimal("0.00"), food.perHundred.fat)
+        listOf("", "-1", "1.234", "NaN", "1e2", "100000000").forEach { assertNull(parseFoodNutrient(it)) }
+    }
+
+    @Test fun manualProductUsesExistingCatalogSnapshotsWithoutInventingABarcode() {
+        val product = ManualFoodDraft("product", "Arroz", calories = "130", protein = "2.7",
+            carbs = "28", fat = "0.3").toProduct()
+        val request = FoodEntryRequest("entry", "owner", null, "g", date, MealType.LUNCH,
+            BigDecimal("50"), manualProduct = product)
+        val body = request.toInsert(product)
+        assertEquals("product", body["product_id"]!!.jsonPrimitive.content)
+        assertEquals("catalog", body["nutrition_source"]!!.jsonPrimitive.content)
+        assertFalse(body.containsKey("barcode"))
+        assertFalse(body.keys.any { it.endsWith("_snapshot") })
+        assertThrows(IllegalArgumentException::class.java) { request.copy(unit = "ml").toInsert(product) }
+        assertThrows(IllegalArgumentException::class.java) { request.copy(barcode = "12345678").toInsert(product) }
+        val row = Json.parseToJsonElement("""{"id":"product","barcode":null,"name":"Arroz","nutrition_basis":"100g"}""").jsonObject
+        assertNull(FoodProduct.fromJson(row).barcode)
+        assertThrows(IllegalArgumentException::class.java) { FoodProduct.fromJson(row, "12345678") }
+    }
+
     @Test fun quantityScalesEveryNutrientAndUsesTwoDecimals() {
         val actual = bread.forQuantity(BigDecimal("35.50"))
         assertEquals(BigDecimal("45.44"), actual.calories)

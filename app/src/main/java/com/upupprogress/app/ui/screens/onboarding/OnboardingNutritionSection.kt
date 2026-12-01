@@ -2,7 +2,9 @@ package com.upupprogress.app.ui.screens.onboarding
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -52,20 +54,25 @@ internal fun OnboardingNutritionFields(
     }
 
     Text("Modalidad de metas nutricionales *", style = MaterialTheme.typography.bodyMedium)
-    Row(
-        modifier = Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        NutritionGoalModeUi.entries.forEach { option ->
-            FilterChip(
-                selected = form.nutritionGoalMode == option,
-                onClick = {
-                    closeKeyboard()
-                    onModeSelected(option)
-                },
-                label = { Text(option.label) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-            )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stackOptions = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            maxItemsInEachRow = if (stackOptions) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            NutritionGoalModeUi.entries.forEach { option ->
+                FilterChip(
+                    selected = form.nutritionGoalMode == option,
+                    onClick = {
+                        closeKeyboard()
+                        onModeSelected(option)
+                    },
+                    label = { Text(option.label) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                )
+            }
         }
     }
     FieldError(errors[OnboardingField.NUTRITION_MODE])
@@ -120,7 +127,7 @@ internal fun OnboardingNutritionFields(
 }
 
 @Composable
-private fun AutomaticNutritionSummary(result: AutomaticNutritionResult?) {
+internal fun AutomaticNutritionSummary(result: AutomaticNutritionResult?) {
     when (result) {
         null -> Text(
             "Completa los datos de la fórmula, tu actividad y tu objetivo para ver una estimación.",
