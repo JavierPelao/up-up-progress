@@ -8,9 +8,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.upupprogress.app.data.model.TrainingPeriod
 import com.upupprogress.app.data.model.ExerciseCatalogItem
 import com.upupprogress.app.data.model.TrainingInputLimits
+import com.upupprogress.app.ui.components.AppAlertDialog
 import com.upupprogress.app.ui.screens.nutrition.FoodSearchIcon
 import com.upupprogress.app.ui.screens.training.canSearchExercises
 import com.upupprogress.app.ui.screens.training.searchExerciseCatalog
@@ -251,8 +250,15 @@ fun StrengthProgressCard(
                             Spacer(Modifier.width(4.dp))
                             Text("⌄", color = MaterialTheme.colorScheme.primary)
                         }
-                        DropdownMenu(expanded = dateExpanded, onDismissRequest = { dateExpanded = false },
-                            modifier = Modifier.heightIn(max = 320.dp)) {
+                        DropdownMenu(
+                            expanded = dateExpanded,
+                            onDismissRequest = { dateExpanded = false },
+                            modifier = Modifier.heightIn(max = 320.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
                             dates.forEach { date ->
                                 DropdownMenuItem(
                                     text = { Text(date.format(DateTimeFormatter.ofPattern(
@@ -398,26 +404,62 @@ private fun StrengthLegend(metric: StrengthMetric) {
 @Composable
 fun StrengthPointDetails(point: StrengthChartPoint, onDismiss: () -> Unit) {
     val source = point.measurement.source
-    AlertDialog(
+    val metricColor = if (point.metric == StrengthMetric.MAXIMUM_LOAD)
+        MaterialTheme.colorScheme.primary else EstimatedStrengthColor
+    AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(source.exerciseName) },
+        title = source.exerciseName,
         text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ProgressDetail("Fecha del registro", source.performedOn.format(
-                    DateTimeFormatter.ofPattern("d 'de' MMMM 'de' uuuu", ProgressLocale)))
-                ProgressDetail("Indicador", point.metric.label)
-                ProgressDetail("Valor", "${formatProgressNumber(point.measurement.value)} kg")
-                ProgressDetail("Peso utilizado", "${formatProgressNumber(BigDecimal(source.set.weightKg))} kg")
-                ProgressDetail("Repeticiones realizadas", source.set.reps.toString())
-                ProgressDetail("Número de serie", source.set.number.toString())
-                if (point.metric == StrengthMetric.ESTIMATED_ONE_REP_MAX) Text(
-                    "Estimación a partir de esta serie; no representa un levantamiento máximo realizado.",
-                    style = MaterialTheme.typography.bodySmall, color = EstimatedStrengthColor)
+            ProgressDetail("Fecha del registro", source.performedOn.format(
+                DateTimeFormatter.ofPattern("d 'de' MMMM 'de' uuuu", ProgressLocale)))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProgressDetail("Indicador", point.metric.label)
+                    Text("${formatProgressNumber(point.measurement.value)} kg",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold, color = metricColor)
+                }
+            }
+            Text("Serie registrada", style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            StrengthSourceDetail("Peso utilizado", "${formatProgressNumber(BigDecimal(source.set.weightKg))} kg")
+            StrengthSourceDetail("Repeticiones realizadas", source.set.reps.toString())
+            StrengthSourceDetail("Número de serie", source.set.number.toString())
+            if (point.metric == StrengthMetric.ESTIMATED_ONE_REP_MAX) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = EstimatedStrengthColor.copy(alpha = 0.08f),
+                ) {
+                    Text("Estimación a partir de esta serie; no representa un levantamiento máximo realizado.",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = EstimatedStrengthColor)
+                }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+        confirmText = "Cerrar",
+        onConfirm = onDismiss,
+        dismissText = null,
     )
+}
+
+@Composable
+private fun StrengthSourceDetail(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+    }
 }
 
 @Composable

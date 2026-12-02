@@ -197,7 +197,12 @@ class MainActivity : ComponentActivity() {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         if (canEnterHome) {
-                            val showMenu = showProfile || selectedDestination != AppDestination.NUTRITION || !foodState.showAddFood
+                            val isRoutineDetailOrForm = !showProfile &&
+                                selectedDestination == AppDestination.TRAINING &&
+                                (trainingState.page == TrainingPage.ROUTINE_DETAILS ||
+                                    trainingState.page == TrainingPage.CREATE)
+                            val showMenu = !isRoutineDetailOrForm &&
+                                (showProfile || selectedDestination != AppDestination.NUTRITION || !foodState.showAddFood)
                             AppHeader(
                                 title = when {
                                     showProfile -> "Perfil"
@@ -216,6 +221,8 @@ class MainActivity : ComponentActivity() {
                                 onSignOut = if (showMenu) loginViewModel::signOut else null,
                                 isSigningOut = loginState.isLoading,
                                 showBrandBanner = selectedDestination == AppDestination.HOME && !showProfile,
+                                showBottomBorder = !isRoutineDetailOrForm &&
+                                    (showProfile || selectedDestination != AppDestination.HOME),
                             )
                         }
                     },

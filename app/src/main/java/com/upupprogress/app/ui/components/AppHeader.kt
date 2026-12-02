@@ -4,7 +4,12 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +23,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -39,19 +45,40 @@ fun AppHeader(
     onSignOut: (() -> Unit)? = null,
     isSigningOut: Boolean = false,
     showBrandBanner: Boolean = false,
+    showBottomBorder: Boolean = true,
 ) {
     var menuExpanded by remember(title) { mutableStateOf(false) }
     val bottomBorderColor = MaterialTheme.colorScheme.primary
     CenterAlignedTopAppBar(
         title = {
             if (showBrandBanner) {
-                Image(
-                    painter = painterResource(R.drawable.upupprogress_banner),
-                    contentDescription = "Up Up Progress",
-                    modifier = Modifier.widthIn(max = 220.dp).height(46.dp)
-                        .graphicsLayer(scaleX = 1.40f, scaleY = 1.40f),
-                    contentScale = ContentScale.Fit,
-                )
+                Row(
+                    modifier = Modifier.height(46.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Ajusta el tamaño y la posición del logo de forma independiente.
+                    Image(
+                        painter = painterResource(R.drawable.upupprogress_header_logo),
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp).offset(x = 0.dp, y = 0.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                    // 1f = tamaño original; 1.25f = 25 % más grande, sin cambiar el logo.
+                    val headerTextScale = 1.25f
+                    Image(
+                        painter = painterResource(R.drawable.upupprogress_header_text),
+                        contentDescription = "Up Up Progress",
+                        modifier = Modifier.width(160.dp).height(46.dp)
+                            .offset(x = (-22).dp, y = 0.dp)
+                            .graphicsLayer(
+                                scaleX = headerTextScale,
+                                scaleY = headerTextScale,
+                                transformOrigin = TransformOrigin(0f, 0.5f),
+                            ),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
             } else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         navigationIcon = {
@@ -87,6 +114,7 @@ fun AppHeader(
         },
         modifier = modifier.drawWithContent {
             drawContent()
+            if (!showBottomBorder) return@drawWithContent
             val borderWidth = 1.dp.toPx()
             val borderY = size.height - borderWidth / 2
             drawLine(
@@ -101,10 +129,10 @@ fun AppHeader(
     )
 }
 
-private fun headerIcon(name: String, draw: PathBuilder.() -> Unit): ImageVector =
+private fun headerIcon(name: String, strokeWidth: Float = 1.8f, draw: PathBuilder.() -> Unit): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
         path(
-            fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
+            fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = strokeWidth,
             strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
         ) { draw() }
     }.build()
@@ -117,7 +145,7 @@ private val backIcon = headerIcon("Back") {
     lineTo(10f, 18f)
 }
 
-private val menuIcon = headerIcon("Menu") {
+private val menuIcon = headerIcon("Menu", strokeWidth = 2.6f) {
     moveTo(4f, 6f)
     horizontalLineTo(20f)
     moveTo(4f, 12f)

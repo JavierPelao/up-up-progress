@@ -1,5 +1,6 @@
 package com.upupprogress.app.ui.screens.nutrition
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -12,14 +13,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.upupprogress.app.data.model.*
 import com.upupprogress.app.ui.components.NutritionSummaryCard
 import com.upupprogress.app.ui.components.formatFoodNumber
 import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.Instant
@@ -55,10 +67,15 @@ fun NutritionScreen(
                     TextButton(onClick = onRefresh) { Text("Reintentar indicadores") }
                 }
             }
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            Column(
+                Modifier.fillMaxWidth().background(
+                    MaterialTheme.colorScheme.surface,
+                    RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                ),
+            ) {
                 NutritionSummaryCard(
                     state.selectedDay?.consumed, state.selectedDay?.targets,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    modifier = Modifier.padding(horizontal = 1.dp),
                     showBorder = true,
                 )
                 if (state.isLoading || state.error != null) {
@@ -167,37 +184,133 @@ fun FoodDiaryStatus(isLoading: Boolean, error: String?, onRefresh: () -> Unit) {
 @Composable
 private fun FoodEntryCard(entry: FoodEntry, enabled: Boolean, onClick: () -> Unit) {
     val consumed = entry.consumed
+    // El redondeo afecta solo la etiqueta; los cálculos conservan sus decimales.
+    val calories = formatFoodNumber(consumed.calories?.setScale(0, RoundingMode.HALF_UP))
+    val calorieStyle = MaterialTheme.typography.titleLarge.copy(
+        fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
+    )
+    val textMeasurer = rememberTextMeasurer()
+    val calorieWidth = with(LocalDensity.current) { 50.dp.roundToPx() }
+    val measuredWidth = textMeasurer.measure(calories, calorieStyle, softWrap = false, maxLines = 1).size.width
+    val calorieScale = (calorieWidth.toFloat() / measuredWidth.coerceAtLeast(1)).coerceAtMost(1f)
     Card(
         onClick = onClick, enabled = enabled,
-        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Color(0xFFFFD8C4)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text("${entry.meal.label} · ${formatFoodNumber(entry.quantity)} ${entry.unit}",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FoodMacro("P", consumed.protein, Color(0xFF4285F4), Modifier.weight(1f))
-                    FoodMacro("C", consumed.carbs, Color(0xFF2E7D32), Modifier.weight(1f))
-                    FoodMacro("G", consumed.fat, Color(0xFFF9A825), Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(5.dp, MaterialTheme.colorScheme.primary),
+            ) {
+                Column(
+                    Modifier.padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        calories,
+                        style = calorieStyle,
+                        fontSize = calorieStyle.fontSize * calorieScale,
+                        lineHeight = calorieStyle.lineHeight * calorieScale,
+                        softWrap = false, maxLines = 1,
+                    )
+                    Text("kcal", style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 11.sp, lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Calorías", style = MaterialTheme.typography.labelSmall)
-                Text(formatFoodNumber(consumed.calories), style = MaterialTheme.typography.titleMedium)
-                Text("kcal", style = MaterialTheme.typography.labelSmall)
+            Box(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(entry.name, modifier = Modifier.padding(end = 48.dp),
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${entry.meal.label} · ${formatFoodNumber(entry.quantity)} ${entry.unit}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FoodMacro("Proteínas", consumed.protein, Color(0xFF4285F4))
+                        FoodMacro("Carbs", consumed.carbs, Color(0xFF2E7D32))
+                        FoodMacro("Grasas", consumed.fat, Color(0xFFF9A825))
+                    }
+                }
+                IconButton(
+                    onClick = onClick, enabled = enabled,
+                    modifier = Modifier.align(Alignment.TopEnd).size(48.dp).semantics {
+                        contentDescription = "Editar o eliminar ${entry.name}"
+                    },
+                ) {
+                    val iconColor = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.outline
+                    Canvas(Modifier.size(24.dp).offset(y = (-14).dp)) {
+                        listOf(0.2f, 0.5f, 0.8f).forEach { x ->
+                            drawCircle(iconColor, 1.5.dp.toPx(), Offset(size.width * x, center.y))
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FoodMacro(label: String, grams: BigDecimal?, color: Color, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("$label: ${formatFoodNumber(grams, 2)} g", style = MaterialTheme.typography.labelSmall)
-        Box(Modifier.fillMaxWidth().height(3.dp).background(color))
+private fun FoodMacro(label: String, grams: BigDecimal?, color: Color) {
+    Column(
+        Modifier.width(IntrinsicSize.Max).widthIn(min = 76.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                append("$label ")
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append("${formatFoodNumber(grams)} g")
+                }
+            },
+            style = MaterialTheme.typography.bodyMedium, fontSize = 11.sp,
+            color = Color.Black,
+        )
+        Box(Modifier.fillMaxWidth().height(4.dp).background(
+            if (grams != null) color else MaterialTheme.colorScheme.outlineVariant,
+            RoundedCornerShape(50),
+        ))
+    }
+}
+
+@Preview(name = "Alimentos consumidos", showBackground = true, widthDp = 390)
+@Preview(name = "Alimentos consumidos compacto", showBackground = true, widthDp = 320, fontScale = 1.3f)
+@Composable
+private fun FoodEntryCardPreview() {
+    val entry = FoodEntry(
+        "preview", "preview", "oats", LocalDate.of(2026, 12, 2), MealType.SNACK,
+        BigDecimal("100"), "g", "Avena con leche",
+        FoodNutrients(BigDecimal("300"), BigDecimal("12"), BigDecimal("45"), BigDecimal("8")),
+    )
+    UpUpProgressTheme {
+        Column(
+            Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FoodEntryCard(entry, true, {})
+            FoodEntryCard(entry.copy(
+                name = "Pan de molde integral con semillas y cereales",
+                quantity = BigDecimal("37.5"), meal = MealType.BREAKFAST,
+                perHundred = FoodNutrients(BigDecimal("128"), BigDecimal("6.4"), BigDecimal("21.3"), BigDecimal("1.5")),
+            ), true, {})
+            // 2.499,93 kcal se presenta como 2.500, sin recortar el número.
+            FoodEntryCard(entry.copy(quantity = BigDecimal("833.31")), true, {})
+        }
     }
 }
 

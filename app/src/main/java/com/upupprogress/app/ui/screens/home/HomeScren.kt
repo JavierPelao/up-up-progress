@@ -18,9 +18,11 @@ import kotlinx.coroutines.isActive
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.upupprogress.app.ui.screens.nutrition.BarcodeIcon
 import com.upupprogress.app.ui.screens.nutrition.FoodSearchIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -66,25 +68,34 @@ fun HomeScreen(
         }
     }
     Column(
-        modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState())
+        modifier.fillMaxSize().background(Color(0xFFFFF8F3)).verticalScroll(rememberScrollState())
             .padding(vertical = 16.dp),
     ) {
-        Text(
-            text = homeGreeting(displayName, currentTime.hour),
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        Column(
+            Modifier.padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = today.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", Locale.forLanguageTag("es-CL"))),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = homeGreeting(displayName, currentTime.hour),
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         ) {
-            WorkoutTodayCard(onCreateRoutine, onOpenTraining, hasRoutines, todaySession, today,
+            WorkoutTodayCard(onCreateRoutine, onOpenTraining, hasRoutines, todaySession,
                 isTrainingLoading, trainingError)
             NutritionTodayCard(
                 targets, diary, isNutritionLoading, nutritionError, onRetryNutrition,
@@ -111,87 +122,109 @@ private fun WorkoutTodayCard(
     onOpenTraining: () -> Unit,
     hasRoutines: Boolean,
     session: WorkoutSession?,
-    today: LocalDate,
     isLoading: Boolean = false,
     error: String? = null,
 ) {
-    val date = today.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", Locale.forLanguageTag("es-CL")))
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Entrenamiento de hoy",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontSize = MaterialTheme.typography.titleLarge.fontSize * 1.05f,
-                    fontWeight = FontWeight.SemiBold)
-                Text(date, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+    val primary = MaterialTheme.colorScheme.primary
+    val gradient = Brush.horizontalGradient(
+        listOf(Color(0xFFD33D0D), primary),
+    )
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = primary),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().background(gradient).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (session != null) {
-                        Text(session.routineName, modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        session.routineDescription?.takeIf { it.isNotBlank() }?.let { description ->
-                            Text(description, style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text("${session.completedExerciseCount} de ${session.exercises.size} ejercicios completados",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text(
-                            when {
-                                isLoading -> "Cargando entrenamiento…"
-                                error != null -> "No se pudo consultar el entrenamiento de hoy."
-                                hasRoutines -> "Selecciona una rutina para realizar hoy."
-                                else -> "Tu rutina aún no ha sido creada, pincha el botón de abajo para crear rutina."
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("ENTRENAMIENTO DE HOY", modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold, color = Color.White)
                     if (session != null) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(50),
                             color = if (session.isFinished) Color(0xFFE8F5E9) else Color(0xFFFFF3CD),
                             contentColor = if (session.isFinished) Color(0xFF2E7D32) else Color(0xFF947000),
                         ) {
                             Text(
                                 if (session.isFinished) "✓ Finalizada" else "En progreso",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                            TextButton(
-                                onClick = onOpenTraining,
-                                modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 40.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                            ) {
-                                Text(if (session.isFinished) "Ver entrenamiento →" else "Continuar entrenamiento →")
-                            }
-                        }
-                    } else {
-                        Button(
-                            onClick = if (hasRoutines) onOpenTraining else onCreateRoutine,
-                            enabled = !isLoading && error == null,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary),
-                        ) { Text(if (hasRoutines) "Elegir rutina" else "Crear rutina") }
+                    }
+                }
+                if (session != null) {
+                    Text(session.routineName, style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold, color = Color.White)
+                    session.routineDescription?.takeIf { it.isNotBlank() }?.let { description ->
+                        Text(description, style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${session.completedExerciseCount} de ${session.exercises.size} ejercicios completados",
+                            style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        LinearProgressIndicator(
+                            progress = {
+                                if (session.exercises.isEmpty()) 0f
+                                else session.completedExerciseCount.toFloat() / session.exercises.size
+                            },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.25f),
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
+                        )
+                    }
+                } else {
+                    Text(
+                        when {
+                            isLoading -> "Cargando entrenamiento…"
+                            error != null -> "No se pudo consultar el entrenamiento de hoy."
+                            hasRoutines -> "Selecciona una rutina para realizar hoy."
+                            else -> "Crea tu primera rutina para comenzar."
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                    )
+                }
+                Button(
+                    onClick = if (session != null || hasRoutines) onOpenTraining else onCreateRoutine,
+                    enabled = session != null || (!isLoading && error == null),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = primary,
+                        disabledContainerColor = Color.White.copy(alpha = 0.6f),
+                        disabledContentColor = primary,
+                    ),
+                ) {
+                    Text(
+                        when {
+                            session?.isFinished == true -> "Ver entrenamiento"
+                            session != null -> "Continuar entrenamiento"
+                            hasRoutines -> "Elegir rutina"
+                            else -> "Crear rutina"
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (session != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text("→")
                     }
                 }
             }
@@ -212,60 +245,77 @@ private fun NutritionTodayCard(
     onViewNutrition: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Nutrición de hoy", Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontSize = MaterialTheme.typography.titleLarge.fontSize * 1.05f,
-                        fontWeight = FontWeight.SemiBold)
-                    VerticalDivider(
-                        modifier = Modifier.height(24.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    TextButton(
-                        onClick = onViewNutrition,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    ) { Text("Ver detalle →") }
-                }
-                NutritionSummaryCard(diary?.consumed, if (diary != null) diary.targets else targets)
-            }
-            if (isLoading || error != null) FoodDiaryStatus(isLoading, error, onRetry)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
-                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FoodActionButton("Escanear alimento por código de barra", BarcodeIcon, onScan, Modifier.weight(1f))
-                FoodActionButton("Buscar alimentos", FoodSearchIcon, onSearch, Modifier.weight(1f))
+                Text("Nutrición de hoy", Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = MaterialTheme.typography.titleLarge.fontSize * 1.05f,
+                    fontWeight = FontWeight.SemiBold)
+                VerticalDivider(
+                    modifier = Modifier.height(24.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                TextButton(
+                    onClick = onViewNutrition,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                ) { Text("Ver detalle →") }
             }
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                NutritionSummaryCard(diary?.consumed, if (diary != null) diary.targets else targets,
+                    showBorder = false)
+            }
+        }
+        if (isLoading || error != null) FoodDiaryStatus(isLoading, error, onRetry)
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FoodActionButton("Escanear\nalimento", BarcodeIcon, onScan, Modifier.weight(1f), filled = true)
+            FoodActionButton("Buscar\nalimentos", FoodSearchIcon, onSearch, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun FoodActionButton(title: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier) {
-    OutlinedButton(
+private fun FoodActionButton(
+    title: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    filled: Boolean = false,
+) {
+    Button(
         onClick = onClick,
-        modifier = modifier.fillMaxHeight().heightIn(min = 90.dp),
-        shape = RoundedCornerShape(12.dp),
-        contentPadding = PaddingValues(12.dp),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+        modifier = modifier.fillMaxHeight().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        border = if (filled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+            contentColor = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = if (filled) 2.dp else 0.dp),
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-            Text(title, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+            Icon(
+                icon, contentDescription = null,
+                tint = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (filled) FontWeight.SemiBold else FontWeight.Medium)
         }
     }
 }
@@ -287,7 +337,7 @@ private fun WorkoutTodayPreview() {
         "Trabajo de pecho, hombros y tríceps. Mantén una técnica controlada en cada serie.",
     )
     UpUpProgressTheme {
-        WorkoutTodayCard({}, {}, true, session, day)
+        WorkoutTodayCard({}, {}, true, session)
     }
 }
 

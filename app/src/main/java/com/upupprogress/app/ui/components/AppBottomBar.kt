@@ -1,5 +1,10 @@
 package com.upupprogress.app.ui.components
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -42,7 +47,9 @@ fun AppBottomBar(
                 onClick = { onDestinationSelected(destination) },
                 icon = {
                     Icon(
-                        imageVector = destinationIcons.getValue(destination),
+                        imageVector = if (destination == AppDestination.HOME && destination == selectedDestination)
+                            selectedHomeIcon else destinationIcons.getValue(destination),
+                        modifier = Modifier.size(22.dp),
                         contentDescription = null
                     )
                 },
@@ -50,13 +57,14 @@ fun AppBottomBar(
                     Text(
                         text = destination.label,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        fontWeight = if (destination == selectedDestination) FontWeight.SemiBold else FontWeight.Normal
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    indicatorColor = lerp(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surface, 0.85f),
                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -81,6 +89,30 @@ private fun outlineIcon(name: String, draw: PathBuilder.() -> Unit): ImageVector
             strokeLineJoin = StrokeJoin.Round
         ) { draw() }
     }.build()
+
+private val selectedHomeIcon = ImageVector.Builder("HomeSelected", 24.dp, 24.dp, 24f, 24f).apply {
+    path(fill = SolidColor(Color.Black)) {
+        moveTo(3f, 10f)
+        lineTo(12f, 2f)
+        lineTo(21f, 10f)
+        verticalLineTo(21f)
+        horizontalLineTo(15f)
+        verticalLineTo(14f)
+        horizontalLineTo(9f)
+        verticalLineTo(21f)
+        horizontalLineTo(3f)
+        close()
+    }
+}.build()
+
+@Preview(name = "Barra inferior", showBackground = true, widthDp = 390)
+@Preview(name = "Barra inferior compacta", showBackground = true, widthDp = 320, fontScale = 1.3f)
+@Composable
+private fun AppBottomBarPreview() {
+    UpUpProgressTheme {
+        AppBottomBar(selectedDestination = AppDestination.HOME, onDestinationSelected = {})
+    }
+}
 
 // Vectores locales: no requieren agregar una librería de iconos.
 private val destinationIcons = mapOf(

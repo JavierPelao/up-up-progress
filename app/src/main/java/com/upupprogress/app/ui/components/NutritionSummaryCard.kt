@@ -41,7 +41,7 @@ fun NutritionSummaryCard(
     Card(
         modifier.fillMaxWidth(), shape = RoundedCornerShape(if (showBorder) 22.dp else 0.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = if (showBorder) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+        border = if (showBorder) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

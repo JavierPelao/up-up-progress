@@ -14,6 +14,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -68,16 +80,31 @@ internal fun NutritionWeekSelector(
     val start = nutritionWeekStart(selectedDate)
     val range = nutritionWeekRange(selectedDate)
     val dayLabels = listOf("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
+    val showReturnToToday = selectedDate != today
+    var returnTabSize by remember { mutableStateOf(IntSize.Zero) }
+    val cardColor = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outlineVariant
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().drawWithCache {
+            // Se lee tras medir el botón: evita un fotograma con el contorno anterior.
+            val shape = if (showReturnToToday) WeekCalendarTabShape(returnTabSize) else RoundedCornerShape(20.dp)
+            val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+            onDrawWithContent {
+                clipPath(path) {
+                    drawPath(path, cardColor)
+                    this@onDrawWithContent.drawContent()
+                    // La mitad exterior del trazo se recorta para conservar un borde interior de 1 dp.
+                    drawPath(path, borderColor, style = Stroke(2.dp.toPx()))
+                }
+            }
+        },
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(top = 6.dp, bottom = if (showReturnToToday) 0.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -115,7 +142,7 @@ internal fun NutritionWeekSelector(
                 ) { Text("›", fontSize = 28.sp) }
             }
 
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(top = 6.dp)) {
                 // En anchos pequeños se desplaza la fila para conservar blancos táctiles de 48 dp.
                 val dayWidth = maxOf(48.dp, (maxWidth - 12.dp) / 7)
                 val overflow = maxOf(0.dp, dayWidth * 7 + 12.dp - maxWidth)
@@ -135,7 +162,7 @@ internal fun NutritionWeekSelector(
                         val selected = date == selectedDate
                         val isToday = date == today
                         val enabled = date <= today
-                        val hasRecords = enabled && date in recordedDates
+                        val hasRecords = date < today && date in recordedDates
                         val foreground = when {
                             selected -> MaterialTheme.colorScheme.onPrimary
                             !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -195,7 +222,59 @@ internal fun NutritionWeekSelector(
                     }
                 }
             }
+            if (showReturnToToday) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier.align(Alignment.End)
+                        .onSizeChanged { returnTabSize = it }
+                        .padding(start = 12.dp, end = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextButton(
+                        onClick = { onDateSelected(today) },
+                        modifier = Modifier.heightIn(min = 40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("Volver a hoy →", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
+    }
+}
+
+/** Un solo contorno: cuerpo del calendario y pestaña del botón, medido con la fuente actual. */
+private data class WeekCalendarTabShape(val tabSize: IntSize) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val rounded = RoundedCornerShape(20.dp)
+        val bodyBottom = size.height - tabSize.height
+        val tabStart = size.width - tabSize.width
+        val corner = minOf(with(density) { 20.dp.toPx() }, size.width / 2f, bodyBottom / 2f,
+            tabSize.height / 2f)
+        // Antes de medir, o si el texto ocupa todo el ancho, se conserva una tarjeta completa.
+        if (tabSize.width <= 0 || tabSize.height <= 0 || bodyBottom <= 0f || tabStart < corner * 2f) {
+            return rounded.createOutline(size, layoutDirection, density)
+        }
+        val join = minOf(with(density) { 8.dp.toPx() }, tabStart / 2f, tabSize.height - corner)
+        fun x(value: Float) = if (layoutDirection == LayoutDirection.Ltr) value else size.width - value
+        return Outline.Generic(Path().apply {
+            moveTo(x(corner), 0f)
+            lineTo(x(size.width - corner), 0f)
+            quadraticTo(x(size.width), 0f, x(size.width), corner)
+            lineTo(x(size.width), size.height - corner)
+            quadraticTo(x(size.width), size.height, x(size.width - corner), size.height)
+            lineTo(x(tabStart + corner), size.height)
+            quadraticTo(x(tabStart), size.height, x(tabStart), size.height - corner)
+            lineTo(x(tabStart), bodyBottom + join)
+            quadraticTo(x(tabStart), bodyBottom, x(tabStart - join), bodyBottom)
+            lineTo(x(corner), bodyBottom)
+            quadraticTo(x(0f), bodyBottom, x(0f), bodyBottom - corner)
+            lineTo(x(0f), corner)
+            quadraticTo(x(0f), 0f, x(corner), 0f)
+            close()
+        })
     }
 }
 
@@ -216,6 +295,27 @@ private val CalendarOutline = ImageVector.Builder(
         moveTo(14f, 14f); lineTo(15f, 14f)
     }
 }.build()
+
+@Preview(name = "Semana actual · sin pestaña", showBackground = true, widthDp = 390)
+@Composable
+private fun NutritionWeekTodayPreview() {
+    val today = LocalDate.of(2026, 11, 12)
+    UpUpProgressTheme {
+        Box(Modifier.padding(16.dp)) {
+            NutritionWeekSelector(today, today, {}, {})
+        }
+    }
+}
+
+@Preview(name = "Semana anterior · pestaña compacta", showBackground = true, widthDp = 320, fontScale = 1.3f)
+@Composable
+private fun NutritionPreviousWeekPreview() {
+    UpUpProgressTheme {
+        Box(Modifier.padding(16.dp)) {
+            NutritionWeekSelector(LocalDate.of(2026, 11, 4), LocalDate.of(2026, 11, 12), {}, {})
+        }
+    }
+}
 
 @Preview(name = "Semana", showBackground = true, widthDp = 390)
 @Preview(name = "Semana compacta", showBackground = true, widthDp = 320, fontScale = 1.3f)

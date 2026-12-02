@@ -68,7 +68,7 @@ class TrainingViewModelTest {
         override suspend fun loadTrainingDates(fromInclusive: LocalDate, throughInclusive: LocalDate) =
             sessions.values.filter { session ->
                 LocalDate.parse(session.performedOn) in fromInclusive..throughInclusive &&
-                    session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } }
+                    (session.isFinished || session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } })
             }.map { LocalDate.parse(it.performedOn) }.toSet()
 
         override suspend fun saveRoutine(draft: RoutineDraft): RoutinePlan {
@@ -680,6 +680,43 @@ class TrainingViewModelTest {
         vm.clear()
     }
 
+    @Test fun returningFromFinishedHistoryResumesTodaysOngoingWorkoutBeforeOpeningTheLibrary() = runTest {
+        val repo = Fake(mutableListOf(first))
+        val pastDate = day.minusDays(1)
+        val past = repo.chooseRoutine(first, pastDate, "past", null)
+        repo.finishSession(past.id, pastDate, listOf(first))
+        val vm = TrainingViewModel(SavedStateHandle(), repo, { day })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.requestRoutine(first.id); advanceUntilIdle()
+        val ongoingId = vm.uiState.value.activeSessionId
+        val exercise = vm.uiState.value.activeSession!!.exercises.first()
+        vm.editSeries(exercise.id, 1, weight = "12", reps = "10"); advanceUntilIdle()
+        vm.selectDate(pastDate); advanceUntilIdle()
+        assertTrue(vm.uiState.value.activeSession!!.isFinished)
+
+        // Orden de eventos al pulsar Rutinas y entrar en la sección desde MainActivity.
+        vm.enterRoutines()
+        vm.returnToToday()
+        vm.enterRoutines()
+        advanceUntilIdle()
+        assertEquals(day, vm.uiState.value.selectedDate)
+        assertEquals(TrainingPage.WORKOUT, vm.uiState.value.page)
+        assertEquals(ongoingId, vm.uiState.value.activeSessionId)
+        assertFalse(vm.uiState.value.browsingLibrary)
+        assertFalse(vm.uiState.value.activeSession!!.isFinished)
+        assertEquals(1, vm.uiState.value.activeSession!!.exercises.first().sets.size)
+        assertEquals(2, repo.selections.size)
+
+        vm.selectDate(pastDate); advanceUntilIdle()
+        vm.openRoutineLibrary(); advanceUntilIdle()
+        assertTrue(vm.uiState.value.browsingLibrary)
+        vm.enterRoutines(); advanceUntilIdle()
+        assertEquals(TrainingPage.WORKOUT, vm.uiState.value.page)
+        assertEquals(ongoingId, vm.uiState.value.activeSessionId)
+        assertFalse(vm.uiState.value.browsingLibrary)
+        vm.clear()
+    }
+
     @Test fun returningToTrainingResetsHistoryAndDoesNotCarryYesterdaysSessionForward() = runTest {
         var current = day
         val repo = Fake(mutableListOf(first))
@@ -858,6 +895,33 @@ class TrainingViewModelTest {
         assertEquals(setOf(yesterday), vm.uiState.value.recordedDates)
         vm.clear()
         assertTrue(vm.uiState.value.recordedDates.isEmpty())
+    }
+
+    @Test fun confirmedFinishWithoutEffectiveSetsRemainsInHistoryAfterTheDayEnds() = runTest {
+        val repo = Fake(mutableListOf(first))
+        var today = day
+        val vm = TrainingViewModel(SavedStateHandle(), repo, { today })
+        vm.activate("owner"); advanceUntilIdle()
+        vm.requestRoutine(first.id); advanceUntilIdle()
+        assertFalse(day in vm.uiState.value.recordedDates)
+        vm.finishRoutine(true); advanceUntilIdle()
+        assertTrue(vm.uiState.value.activeSession!!.isFinished)
+        assertTrue(day in vm.uiState.value.recordedDates)
+        vm.refresh(); advanceUntilIdle()
+        assertTrue(day in vm.uiState.value.recordedDates)
+
+        today = day.plusDays(1)
+        vm.onClockChanged(); advanceUntilIdle()
+        assertEquals(today, vm.uiState.value.today)
+        assertTrue(day in vm.uiState.value.recordedDates)
+        vm.selectDate(day); advanceUntilIdle()
+        assertTrue(day in vm.uiState.value.recordedDates)
+        vm.clear()
+
+        val restored = TrainingViewModel(SavedStateHandle(), repo, { today })
+        restored.activate("owner"); advanceUntilIdle()
+        assertTrue(day in restored.uiState.value.recordedDates)
+        restored.clear()
     }
 
     @Test fun dailySelectionDoesNotCarryOverToTheNextDate() = runTest {

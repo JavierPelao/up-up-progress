@@ -92,7 +92,7 @@ fun WorkoutScreen(
         item {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
                 TrainingDateHeader(state.selectedDate, state.today, onDateSelected,
-                showReturnToToday = session == null, recordedDates = state.recordedDates)
+                    recordedDates = state.recordedDates)
             }
         }
         state.weekError?.let { message -> item {
@@ -152,8 +152,6 @@ fun WorkoutScreen(
                                     },
                                     enabled = editable && !state.pendingSeries,
                                 ) { Text("Cambiar/cancelar", maxLines = 1, softWrap = false) }
-                                else TextButton(onClick = { onDateSelected(state.today) }, enabled = !state.isBusy,
-                                    modifier = Modifier.widthIn(max = 128.dp)) { Text("Volver a hoy") }
                             }
                             session.routineDescription?.takeIf { it.isNotBlank() }?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall,
@@ -223,7 +221,10 @@ fun WorkoutScreen(
             }
         }
     }
-    if (session?.isFinished == true) {
+    val viewingHistoryDuringTraining = state.selectedDate < state.today && state.todaySessions.any {
+        it.performedOn == state.today.toString() && !it.isFinished
+    }
+    if (session?.isFinished == true && !viewingHistoryDuringTraining) {
         Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

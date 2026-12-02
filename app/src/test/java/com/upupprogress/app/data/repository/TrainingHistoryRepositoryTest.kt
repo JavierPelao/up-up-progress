@@ -152,28 +152,83 @@ class TrainingHistoryRepositoryTest {
         } finally { client.close() }
     }
 
-    @Test fun weeklyTrainingDatesAreScopedPaginatedAndDeduplicatedWithoutStatusFilter() = runTest {
-        val offsets = mutableListOf<Int>()
+    @Test fun weeklyTrainingDatesCombineEffectiveSetsAndFinishedSessionsWithScopedPagination() = runTest {
+        val offsets = mutableMapOf<String, MutableList<Int>>()
         val rows = listOf(row(1), row(2), row(3, date = "2026-11-06"))
+        val sessions = listOf(
+            historySession("one", "2026-11-05"),
+            historySession("two", "2026-11-07"),
+            historySession("three", "2026-11-08", finished = false),
+        )
         val client = client(MockEngine { request ->
             assertEquals(HttpMethod.Get, request.method)
-            assertEquals("/rest/v1/performed_sets", request.url.encodedPath)
+            val path = request.url.encodedPath
             val params = request.url.parameters
-            assertEquals("gt.0", params["reps"])
-            assertEquals("eq.owner", params["workout_exercises.workout_sessions.user_id"])
-            assertEquals("(performed_on.gte.$from,performed_on.lte.$through)",
-                params["workout_exercises.workout_sessions.and"])
+            val source = when (path) {
+                "/rest/v1/performed_sets" -> {
+                    assertEquals("gt.0", params["reps"])
+                    assertEquals("eq.owner", params["workout_exercises.workout_sessions.user_id"])
+                    assertEquals("(performed_on.gte.$from,performed_on.lte.$through)",
+                        params["workout_exercises.workout_sessions.and"])
+                    rows
+                }
+                "/rest/v1/workout_sessions" -> {
+                    assertEquals("id,user_id,performed_on,finished_at", params["select"])
+                    assertEquals("eq.owner", params["user_id"])
+                    assertEquals("(performed_on.gte.$from,performed_on.lte.$through)", params["and"])
+                    sessions
+                }
+                else -> error("Unexpected path: $path")
+            }
             assertFalse(params.entries().any { it.key.contains("completion_status") })
+            assertEquals("id.asc.nullslast", params["order"])
             val offset = params["offset"]?.toInt()
                 ?: request.headers[HttpHeaders.Range]?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
-            offsets.add(offset)
-            respond(JsonArray(rows.drop(offset).take(2)).toString(), HttpStatusCode.OK, headers)
+            offsets.getOrPut(path) { mutableListOf() }.add(offset)
+            respond(JsonArray(source.drop(offset).take(2)).toString(), HttpStatusCode.OK, headers)
         })
         try {
-            assertEquals(setOf(LocalDate.of(2026, 11, 5), LocalDate.of(2026, 11, 6)),
-                TrainingRepository(client) { "owner" }.loadTrainingDates(from, through))
-            assertEquals(listOf(0, 2, 3), offsets)
+            assertEquals(setOf(LocalDate.of(2026, 11, 5), LocalDate.of(2026, 11, 6), LocalDate.of(2026, 11, 7)),
+                TrainingRepository(client, { "owner" }, 2).loadTrainingDates(from, through))
+            assertEquals(listOf(0, 2, 3), offsets["/rest/v1/performed_sets"])
+            assertEquals(listOf(0, 2, 3), offsets["/rest/v1/workout_sessions"])
         } finally { client.close() }
+    }
+
+    private fun historySession(
+        id: String, date: String, user: String = "owner", finished: Boolean = true,
+    ) = buildJsonObject {
+        put("id", id); put("user_id", user); put("performed_on", date)
+        put("finished_at", if (finished) JsonPrimitive("2026-11-07T20:00:00Z") else JsonNull)
+    }
+
+    @Test fun finishedHistoryRejectsInvalidRowsAccountChangesAndReadFailures() = runTest {
+        for (scenario in 0..3) {
+            var actor = "owner"
+            val client = client(MockEngine { request ->
+                if (request.url.encodedPath.endsWith("performed_sets")) {
+                    respond("[]", HttpStatusCode.OK, headers)
+                } else {
+                    when (scenario) {
+                        0 -> respond(JsonArray(listOf(historySession("one", "2026-11-07", user = "other"))).toString(),
+                            HttpStatusCode.OK, headers)
+                        1 -> respond(JsonArray(listOf(historySession("one", "2026-12-01"))).toString(),
+                            HttpStatusCode.OK, headers)
+                        2 -> {
+                            actor = "other"
+                            respond(JsonArray(listOf(historySession("one", "2026-11-07"))).toString(),
+                                HttpStatusCode.OK, headers)
+                        }
+                        else -> respond("{}", HttpStatusCode.InternalServerError, headers)
+                    }
+                }
+            })
+            try {
+                assertTrue(runCatching {
+                    TrainingRepository(client) { actor }.loadTrainingDates(from, through)
+                }.isFailure)
+            } finally { client.close() }
+        }
     }
 
     @Test fun weeklyTrainingDatesRejectAnotherOwnerInvalidDateAndZeroReps() = runTest {

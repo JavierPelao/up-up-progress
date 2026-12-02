@@ -112,7 +112,7 @@ class TrainingRepository internal constructor(
         return rows.map { session(it, routines) }
     }
 
-    /** Días con series efectivas; el estado pending/completed/skipped no decide la actividad. */
+    /** Historial de sesiones finalizadas o con series efectivas, sin contar solo la planificación. */
     override suspend fun loadTrainingDates(fromInclusive: LocalDate, throughInclusive: LocalDate): Set<LocalDate> {
         require(fromInclusive <= throughInclusive)
         val owner = actor()
@@ -140,6 +140,31 @@ class TrainingRepository internal constructor(
                 check(session.required("user_id") == owner && date in fromInclusive..throughInclusive)
                 check(row.required("reps").toInt() > 0)
                 dates.add(date)
+            }
+            offset += page.size
+        } while (page.isNotEmpty())
+        // Una finalización confirmada también deja historial aunque no haya series efectivas.
+        offset = 0L
+        do {
+            val page = client.from("workout_sessions").select(Columns.raw(
+                "id,user_id,performed_on,finished_at",
+            )) {
+                filter {
+                    eq("user_id", owner)
+                    and {
+                        gte("performed_on", fromInclusive.toString())
+                        lte("performed_on", throughInclusive.toString())
+                    }
+                }
+                order("id", Order.ASCENDING)
+                range(offset, offset + historyPageSize - 1)
+            }.decodeList<JsonObject>()
+            ensureActor(owner)
+            page.forEach { row ->
+                val date = LocalDate.parse(row.required("performed_on"))
+                check(row.required("user_id") == owner && date in fromInclusive..throughInclusive)
+                check("finished_at" in row)
+                if (row.value("finished_at") != null) dates.add(date)
             }
             offset += page.size
         } while (page.isNotEmpty())

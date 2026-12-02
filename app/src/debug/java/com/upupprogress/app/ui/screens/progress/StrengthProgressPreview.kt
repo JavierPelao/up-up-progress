@@ -90,6 +90,51 @@ private fun PreviewStrengthContent(initialPeriod: TrainingPeriod) {
     }
 }
 
+@Preview(name = "Seleccionar indicador", showBackground = true, backgroundColor = 0xFF666666,
+    widthDp = 390, heightDp = 520)
+@Preview(name = "Seleccionar indicador compacto", showBackground = true, backgroundColor = 0xFF666666,
+    widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun StrengthIndicatorDialogPreview() {
+    val date = LocalDate.of(2026, 11, 6)
+    val source = ExerciseSetRecord(
+        "preview", "preview-session", null, date, "preview-exercise", "curl", "Curl de bíceps",
+        "completed", RecordedTrainingSet("preview-set", 3, "19.3", 8),
+    )
+    val candidates = listOf(
+        StrengthChartPoint(date, StrengthMetric.ESTIMATED_ONE_REP_MAX,
+            TrainingSetMetric(BigDecimal("24.45"), source)),
+        StrengthChartPoint(date, StrengthMetric.MAXIMUM_LOAD,
+            TrainingSetMetric(BigDecimal("19.3"), source)),
+    )
+    UpUpProgressTheme { StrengthIndicatorDialog(candidates, {}, {}) }
+}
+
+@Preview(name = "Detalle · Carga real", showBackground = true, backgroundColor = 0xFF666666, widthDp = 390, heightDp = 720)
+@Preview(name = "Detalle · Carga real compacto", showBackground = true, backgroundColor = 0xFF666666,
+    widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun StrengthPointDetailsPreview() { PreviewStrengthPoint(StrengthMetric.MAXIMUM_LOAD) }
+
+@Preview(name = "Detalle · 1RM estimado", showBackground = true, backgroundColor = 0xFF666666, widthDp = 390, heightDp = 800)
+@Preview(name = "Detalle · 1RM estimado compacto", showBackground = true, backgroundColor = 0xFF666666,
+    widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun EstimatedStrengthPointDetailsPreview() { PreviewStrengthPoint(StrengthMetric.ESTIMATED_ONE_REP_MAX) }
+
+@Composable
+private fun PreviewStrengthPoint(metric: StrengthMetric) {
+    val date = LocalDate.of(2026, 11, 6)
+    val source = ExerciseSetRecord(
+        "preview", "preview-session", null, date, "preview-exercise", "curl", "Curl de bíceps",
+        "completed", RecordedTrainingSet("preview-set", 3, "19.3", 8),
+    )
+    val value = if (metric == StrengthMetric.MAXIMUM_LOAD) BigDecimal("19.3") else BigDecimal("24.45")
+    UpUpProgressTheme {
+        StrengthPointDetails(StrengthChartPoint(date, metric, TrainingSetMetric(value, source)), {})
+    }
+}
+
 @Preview(name = "Fuerza · Sin historial", showBackground = true, widthDp = 390, heightDp = 600)
 @Composable
 private fun StrengthEmptyPreview() {

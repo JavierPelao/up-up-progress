@@ -221,26 +221,28 @@ fun TrainingScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     ) {
-                        FilledTonalButton(
+                        Button(
                             onClick = onCreateRoutine,
                             modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp),
                             enabled = !state.isBusy && !state.isLoading && state.selectionRequest == null &&
                                 state.pendingArchiveId == null && !state.pendingSeries,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
+                            colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.primary,
                             ),
                         ) { Text("+ Crear rutina") }
-                        if (state.routines.isNotEmpty()) FilledTonalButton(
+                        if (state.routines.isNotEmpty()) OutlinedButton(
                             onClick = onToggleManagement, enabled = state.canManageRoutines,
                             modifier = Modifier.fillMaxHeight().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = Color(0xFFF1F1F1),
-                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.dp, if (state.canManageRoutines) Color(0xFFFFC9AF)
+                                else MaterialTheme.colorScheme.outlineVariant),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = Color(0xFF9A2600),
                             ),
                         ) {
                             Icon(editExerciseIcon, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -319,7 +321,7 @@ private fun RoutineSelectionCard(
                         ) { Icon(deleteTrainingItemIcon, contentDescription = "Eliminar ${card.name}") }
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(IntrinsicSize.Min)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                         Button(
                             onClick = onChoose, enabled = canChoose && card.exerciseCount > 0,
                             modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 40.dp),
@@ -343,19 +345,14 @@ private fun RoutineSelectionCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TrainingDateHeader(selectedDate: LocalDate, today: LocalDate, onDateSelected: (LocalDate) -> Unit,
-    showReturnToToday: Boolean = true, recordedDates: Set<LocalDate> = emptySet()) {
+    recordedDates: Set<LocalDate> = emptySet()) {
     var calendarOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        NutritionWeekSelector(
-            selectedDate = selectedDate, today = today,
-            recordedDates = recordedDates, recordedDescription = "Con entrenamiento registrado",
-            onDateSelected = onDateSelected,
-            onOpenCalendar = { calendarOpen = true },
-        )
-        if (showReturnToToday && selectedDate != today) {
-            TextButton(onClick = { onDateSelected(today) }) { Text("Volver a hoy") }
-        }
-    }
+    NutritionWeekSelector(
+        selectedDate = selectedDate, today = today,
+        recordedDates = recordedDates, recordedDescription = "Con entrenamiento registrado",
+        onDateSelected = onDateSelected,
+        onOpenCalendar = { calendarOpen = true },
+    )
     if (calendarOpen) {
         val picker = rememberDatePickerState(
             initialSelectedDateMillis = selectedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),

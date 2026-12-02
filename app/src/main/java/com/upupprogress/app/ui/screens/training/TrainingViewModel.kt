@@ -154,7 +154,7 @@ class TrainingViewModel internal constructor(
             mutableState.value = state
         }
         if (!state.isLoading && state.error == null) {
-            val trained = state.sessions.any { session -> session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } } }
+            val trained = state.sessions.any { it.hasWeekHistory }
             state = state.copy(recordedDates = if (trained) state.recordedDates + state.selectedDate
                 else state.recordedDates - state.selectedDate)
             mutableState.value = state
@@ -250,9 +250,7 @@ class TrainingViewModel internal constructor(
                 val state = mutableState.value
                 if (state.selectedDate != date) return@launch
                 if (!state.isLoading && state.error == null) {
-                    val trained = state.sessions.any { session ->
-                        session.exercises.any { exercise -> exercise.sets.any { it.reps > 0 } }
-                    }
+                    val trained = state.sessions.any { it.hasWeekHistory }
                     dates = if (trained) dates + date else dates - date
                 }
                 mutableState.value = state.copy(recordedDates = dates, weekError = null)
@@ -398,6 +396,12 @@ class TrainingViewModel internal constructor(
         if (state.isBusy || state.page == TrainingPage.CREATE || state.selectionRequest != null || state.pendingArchiveId != null || state.pendingCancelSessionId != null) return
         if (state.isLoading) {
             openFinishedLibraryOnLoad = true
+            return
+        }
+        if ((state.selectedDate < todayDate() || state.browsingLibrary) && state.todaySessions.any {
+            it.performedOn == todayDate().toString() && !it.isFinished
+        }) {
+            openToday()
             return
         }
         if (state.activeSession?.isFinished == true) {
@@ -835,6 +839,9 @@ class TrainingViewModel internal constructor(
         persist()
     }
 }
+
+private val WorkoutSession.hasWeekHistory: Boolean
+    get() = isFinished || exercises.any { exercise -> exercise.sets.any { it.reps > 0 } }
 
 private fun trainingMessage(error: Exception): String =
     if (error is RestException && (error.error.contains("PGRST202") || error.error.contains("Could not find the function") ||
