@@ -365,38 +365,29 @@ private fun RoutineInformationDialog(
     var name by rememberSaveable(draft.id) { mutableStateOf(draft.name) }
     var description by rememberSaveable(draft.id) { mutableStateOf(draft.description) }
     val validName = name.trim().length in 1..TrainingInputLimits.MAX_NAME
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Editar rutina") },
+        title = "Editar rutina",
         text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { if (it.length <= TrainingInputLimits.MAX_NAME) name = it },
-                    label = { Text("Nombre del entrenamiento") },
-                    singleLine = true, enabled = enabled,
-                    isError = !validName,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { if (it.length <= TrainingInputLimits.MAX_DESCRIPTION) description = it },
-                    label = { Text("Descripción (opcional)") },
-                    minLines = 2, maxLines = 5, enabled = enabled,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= TrainingInputLimits.MAX_NAME) name = it },
+                label = { Text("Nombre del entrenamiento") },
+                singleLine = true, enabled = enabled,
+                isError = !validName,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { if (it.length <= TrainingInputLimits.MAX_DESCRIPTION) description = it },
+                label = { Text("Descripción (opcional)") },
+                minLines = 2, maxLines = 5, enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
-        confirmButton = {
-            TextButton(
-                onClick = { onApply(name.trim(), description) },
-                enabled = enabled && validName,
-            ) { Text("Aplicar") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        confirmText = "Aplicar",
+        confirmEnabled = enabled && validName,
+        onConfirm = { onApply(name.trim(), description) },
     )
 }
 
@@ -462,7 +453,8 @@ private fun RoutineExerciseDialog(
             keyboard?.show()
         }
     }
-    val matches = remember(catalog, name) { searchExerciseCatalog(catalog, name) }
+    val searchIndex = remember(catalog) { ExerciseCatalogSearchIndex(catalog) }
+    val matches = remember(searchIndex, name) { searchIndex.search(name) }
     val canSearch = canSearchExercises(name)
     val search = { resultLimit = maxOf(resultLimit, 8); showResults = true }
     val expanded = showResults && canSearch
@@ -471,6 +463,15 @@ private fun RoutineExerciseDialog(
     val valid = name.trim().length in 1..TrainingInputLimits.MAX_NAME &&
         setsNumber != null && setsNumber in 1..TrainingInputLimits.MAX_SETS &&
         repsNumber != null && repsNumber in 1..TrainingInputLimits.MAX_REPS
+    fun acceptExercise() {
+        if (!valid) return
+        keyboard?.hide()
+        focusManager.clearFocus(force = true)
+        onAccept(routineExerciseFromInput(
+            initial, catalog, name, selectedExerciseId,
+            requireNotNull(setsNumber), requireNotNull(repsNumber),
+        ))
+    }
     AppAlertDialog(
         onDismissRequest = onCancel,
         title = if (initial == null) "Añadir ejercicio" else "Editar ejercicio",
@@ -575,7 +576,7 @@ private fun RoutineExerciseDialog(
                             value = reps, onValueChange = { reps = it }, label = "Repeticiones",
                             maximum = TrainingInputLimits.MAX_REPS, maxDigits = 4,
                             focusRequester = repsFocus, imeAction = ImeAction.Done,
-                            onKeyboardAction = { focusManager.clearFocus(); keyboard?.hide() },
+                            onKeyboardAction = ::acceptExercise,
                         )
                     }
                 }
@@ -588,12 +589,7 @@ private fun RoutineExerciseDialog(
         },
         confirmText = if (initial == null) "Agregar" else "Guardar cambios",
         confirmEnabled = valid,
-        onConfirm = {
-            onAccept(routineExerciseFromInput(
-                initial, catalog, name, selectedExerciseId,
-                requireNotNull(setsNumber), requireNotNull(repsNumber),
-            ))
-        },
+        onConfirm = ::acceptExercise,
     )
 }
 

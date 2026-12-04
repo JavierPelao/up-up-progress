@@ -5,7 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.upupprogress.app.data.model.*
 import com.upupprogress.app.data.repository.FoodDiaryRepository
 import com.upupprogress.app.data.repository.FoodSearchGateway
-import com.upupprogress.app.data.repository.FoodSearchUnavailable
+import com.upupprogress.app.data.repository.FoodReadException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +92,16 @@ class FoodSearchViewModel internal constructor(
         )
     }
 
+    /** Retira la espera del cliente al salir; no inicia otra petición ni borra resultados confirmados. */
+    fun cancelExternalSearch() {
+        externalJob?.cancel()
+        externalJob = null
+        val state = mutableState.value
+        if (state.isExternalLoading) mutableState.value = state.copy(
+            isExternalLoading = false, externalSearched = state.externalPage > 0,
+        )
+    }
+
     fun searchExternal() = loadExternal(1)
     fun loadMoreExternal() {
         val state = mutableState.value
@@ -112,7 +122,7 @@ class FoodSearchViewModel internal constructor(
         mutableState.value = state.copy(isExternalLoading = true, externalError = null, externalSearched = true)
         externalJob = viewModelScope.launch {
             try {
-                val result = withTimeout(15_000) { repository.searchExternal(term, page) }
+                val result = withTimeout(60_000) { repository.searchExternal(term, page) }
                 ensureActive()
                 if (!current(version)) return@launch
                 val latest = mutableState.value
@@ -128,11 +138,19 @@ class FoodSearchViewModel internal constructor(
     }
 
     private fun externalFailed(version: Long, error: Exception?) {
-        if (current(version)) mutableState.value = mutableState.value.copy(
+        if (!current(version)) return
+        val failure = error as? FoodReadException
+        val wait = failure?.retryAfterMillis ?: if (failure?.rateLimited == true) 60_000L else 0L
+        val now = nowMillis()
+        nextExternalAt = maxOf(nextExternalAt, now + wait.coerceAtMost(Long.MAX_VALUE - now))
+        mutableState.value = mutableState.value.copy(
             isExternalLoading = false,
-            externalError = if (error is FoodSearchUnavailable && error.rateLimited)
-                "Se alcanzó el límite de búsquedas. Espera un minuto y pulsa Buscar."
-            else "No se pudo ampliar la búsqueda. Revisa la conexión o espera un minuto y pulsa Buscar.",
+            externalError = when {
+                failure?.rateLimited == true ->
+                    "Open Food Facts alcanzó su límite de consultas. Espera un momento antes de volver a buscar."
+                failure?.sessionInvalid == true -> "No se pudo validar tu sesión. Vuelve a iniciar sesión."
+                else -> "No se pudo completar la consulta. Vuelve a intentar"
+            },
         )
     }
 }

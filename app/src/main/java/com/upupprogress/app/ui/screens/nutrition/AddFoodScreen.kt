@@ -51,9 +51,9 @@ fun AddFoodScreen(
                 .verticalScroll(rememberScrollState()).padding(vertical = 0.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (diaryState.isLoading || diaryState.error != null) {
+            if (diaryState.error != null) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    FoodDiaryStatus(diaryState.isLoading, diaryState.error, onRefresh)
+                    FoodDiaryStatus(false, diaryState.error, onRefresh)
                 }
             }
             FoodSearchPanel(

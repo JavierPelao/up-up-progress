@@ -1,5 +1,7 @@
 package com.upupprogress.app.ui.screens.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.upupprogress.app.ui.screens.nutrition.BarcodeIcon
@@ -30,6 +34,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.upupprogress.app.data.model.*
 import com.upupprogress.app.ui.components.NutritionSummaryCard
+import com.upupprogress.app.ui.components.NutritionSummarySkeleton
+import com.upupprogress.app.ui.components.SkeletonBar
+import com.upupprogress.app.ui.components.skeletonBrush
 import com.upupprogress.app.ui.screens.nutrition.FoodDiaryStatus
 import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import java.math.BigDecimal
@@ -95,12 +102,25 @@ fun HomeScreen(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         ) {
-            WorkoutTodayCard(onCreateRoutine, onOpenTraining, hasRoutines, todaySession,
-                isTrainingLoading, trainingError)
-            NutritionTodayCard(
-                targets, diary, isNutritionLoading, nutritionError, onRetryNutrition,
-                onScanFood, onSearchFood, onViewNutrition,
-            )
+            Crossfade(
+                targetState = isTrainingLoading && todaySession == null,
+                animationSpec = tween(280),
+                label = "Entrenamiento de hoy",
+            ) { waiting ->
+                if (waiting) WorkoutTodaySkeleton()
+                else WorkoutTodayCard(onCreateRoutine, onOpenTraining, hasRoutines, todaySession,
+                    isTrainingLoading, trainingError)
+            }
+            Crossfade(
+                targetState = isNutritionLoading && diary == null,
+                animationSpec = tween(280),
+                label = "Nutrición de hoy",
+            ) { waiting ->
+                NutritionTodayCard(
+                    targets, diary, isNutritionLoading, nutritionError, onRetryNutrition,
+                    onScanFood, onSearchFood, onViewNutrition, showSkeleton = waiting,
+                )
+            }
         }
     }
 }
@@ -114,6 +134,31 @@ internal fun homeGreeting(displayName: String?, hour: Int): String {
     }
     val name = displayName?.trim()?.takeIf { it.isNotEmpty() }
     return if (name == null) greeting else "$greeting, $name"
+}
+
+@Composable
+private fun WorkoutTodaySkeleton() {
+    val brush = skeletonBrush(true, Color.White.copy(alpha = 0.45f))
+    val primary = MaterialTheme.colorScheme.primary
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp, bottom = 8.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Cargando entrenamiento de hoy" },
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = primary),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFFD33D0D), primary)))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SkeletonBar(Modifier.width(160.dp).height(16.dp), brush)
+                SkeletonBar(Modifier.width(180.dp).height(30.dp), brush)
+                SkeletonBar(Modifier.fillMaxWidth().height(14.dp), brush)
+                SkeletonBar(Modifier.fillMaxWidth().height(6.dp), brush)
+                SkeletonBar(Modifier.fillMaxWidth().height(48.dp), brush)
+            }
+        }
+    }
 }
 
 @Composable
@@ -244,7 +289,9 @@ private fun NutritionTodayCard(
     onSearch: () -> Unit,
     onViewNutrition: () -> Unit,
     modifier: Modifier = Modifier,
+    showSkeleton: Boolean = false,
 ) {
+    val placeholderBrush = skeletonBrush(showSkeleton, MaterialTheme.colorScheme.outlineVariant)
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,23 +310,40 @@ private fun NutritionTodayCard(
                     modifier = Modifier.height(24.dp),
                     color = MaterialTheme.colorScheme.outlineVariant,
                 )
-                TextButton(
-                    onClick = onViewNutrition,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                ) { Text("Ver detalle →") }
+                if (showSkeleton) {
+                    SkeletonBar(Modifier.width(92.dp).height(24.dp), placeholderBrush)
+                } else {
+                    TextButton(
+                        onClick = onViewNutrition,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    ) { Text("Ver detalle →") }
+                }
             }
-            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-                NutritionSummaryCard(diary?.consumed, if (diary != null) diary.targets else targets,
-                    showBorder = false)
+            if (showSkeleton) {
+                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                    NutritionSummarySkeleton(showBorder = false)
+                }
+            } else {
+                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                    NutritionSummaryCard(diary?.consumed, if (diary != null) diary.targets else targets,
+                        showBorder = false,
+                        singleLineGrams = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp == 360,
+                    )
+                }
             }
         }
-        if (isLoading || error != null) FoodDiaryStatus(isLoading, error, onRetry)
+        if (!showSkeleton && (isLoading || error != null)) FoodDiaryStatus(isLoading, error, onRetry)
         Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FoodActionButton("Escanear\nalimento", BarcodeIcon, onScan, Modifier.weight(1f), filled = true)
-            FoodActionButton("Buscar\nalimentos", FoodSearchIcon, onSearch, Modifier.weight(1f))
+            if (showSkeleton) {
+                SkeletonBar(Modifier.weight(1f).height(62.dp), placeholderBrush)
+                SkeletonBar(Modifier.weight(1f).height(62.dp), placeholderBrush)
+            } else {
+                FoodActionButton("Escanear\nalimento", BarcodeIcon, onScan, Modifier.weight(1f), filled = true)
+                FoodActionButton("Buscar\nalimentos", FoodSearchIcon, onSearch, Modifier.weight(1f))
+            }
         }
     }
 }
@@ -294,7 +358,7 @@ private fun FoodActionButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.fillMaxHeight().heightIn(min = 48.dp),
+        modifier = modifier.fillMaxHeight().heightIn(min = 62.dp),
         shape = RoundedCornerShape(14.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         border = if (filled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
@@ -312,7 +376,7 @@ private fun FoodActionButton(
             Icon(
                 icon, contentDescription = null,
                 tint = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(25.dp),
             )
             Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (filled) FontWeight.SemiBold else FontWeight.Medium)
@@ -320,6 +384,22 @@ private fun FoodActionButton(
     }
 }
 
+
+@Preview(name = "Inicio cargando", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 390)
+@Preview(name = "Inicio cargando compacto", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 320, fontScale = 1.3f)
+@Composable
+private fun HomeSkeletonPreview() {
+    UpUpProgressTheme {
+        Column {
+            WorkoutTodaySkeleton()
+            NutritionTodayCard(
+                targets = NutritionTargets(2200, BigDecimal("140"), BigDecimal("260"), BigDecimal("70")),
+                diary = null, isLoading = true, error = null, onRetry = {},
+                onScan = {}, onSearch = {}, onViewNutrition = {}, showSkeleton = true,
+            )
+        }
+    }
+}
 
 @Preview(name = "Entrenamiento de Inicio", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 390)
 @Preview(name = "Entrenamiento de Inicio compacto", showBackground = true, backgroundColor = 0xFFFFF7ED,
@@ -341,6 +421,7 @@ private fun WorkoutTodayPreview() {
     }
 }
 
+@Preview(name = "Nutrición de Inicio 360 dp", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 360)
 @Preview(name = "Nutrición de Inicio", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 390)
 @Preview(name = "Nutrición de Inicio compacta", showBackground = true, backgroundColor = 0xFFFFF7ED, widthDp = 320, fontScale = 1.3f)
 @Composable

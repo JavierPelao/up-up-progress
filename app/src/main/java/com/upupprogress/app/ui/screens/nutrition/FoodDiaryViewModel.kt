@@ -5,7 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.upupprogress.app.data.model.*
 import com.upupprogress.app.data.repository.FoodDiaryGateway
 import com.upupprogress.app.data.repository.FoodDiaryRepository
-import io.github.jan.supabase.exceptions.NotFoundRestException
+import com.upupprogress.app.data.repository.FoodReadException
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -32,6 +32,9 @@ data class FoodDiaryUiState(
     val quantity: String = "100",
     val meal: MealType = MealType.SNACK,
     val isLookingUp: Boolean = false,
+    val lookupBarcode: String? = null,
+    val canRetryLookup: Boolean = false,
+    val lookupNotFound: Boolean = false,
     val isSaving: Boolean = false,
     val saveAttempted: Boolean = false,
     val dialogError: String? = null,
@@ -41,6 +44,7 @@ class FoodDiaryViewModel internal constructor(
     private val repository: FoodDiaryGateway,
     private val today: () -> LocalDate = { LocalDate.now() },
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : ViewModel() {
     constructor() : this(FoodDiaryRepository())
 
@@ -50,6 +54,7 @@ class FoodDiaryViewModel internal constructor(
     private var loadJob: Job? = null
     private var weekJob: Job? = null
     private var lookupJob: Job? = null
+    private var nextLookupAt = Long.MIN_VALUE
     private var saveJob: Job? = null
     private var saveRequest: FoodEntryRequest? = null
 
@@ -67,6 +72,7 @@ class FoodDiaryViewModel internal constructor(
         saveJob?.cancel()
         saveRequest = null
         owner = null
+        nextLookupAt = Long.MIN_VALUE
         mutableState.value = FoodDiaryUiState(todayDate = today())
     }
 
@@ -177,7 +183,8 @@ class FoodDiaryViewModel internal constructor(
         if (owner == null || state.isSaving || state.isLookingUp || state.scannerVisible) return
         saveRequest = null
         mutableState.value = state.copy(
-            scannerVisible = true, pendingDate = if (forToday) today() else state.selectedDate,
+            scannerVisible = true, lookupBarcode = null, canRetryLookup = false, lookupNotFound = false,
+            pendingDate = if (forToday) today() else state.selectedDate,
             product = null, catalogProductId = null, manualDraft = null, quantity = "100", meal = MealType.SNACK,
             dialogError = null, saveAttempted = false,
         )
@@ -281,12 +288,42 @@ class FoodDiaryViewModel internal constructor(
     fun barcodeScanned(barcode: String?) {
         val userId = owner ?: return
         if (!mutableState.value.scannerVisible || barcode == null || !validFoodBarcode(barcode)) return
-        mutableState.value = mutableState.value.copy(scannerVisible = false, isLookingUp = true, dialogError = null)
+        mutableState.value = mutableState.value.copy(scannerVisible = false, lookupBarcode = barcode)
+        lookupProduct(barcode, userId)
+    }
+
+    fun retryLookup() {
+        val userId = owner ?: return
+        val state = mutableState.value
+        val barcode = state.lookupBarcode ?: return
+        if (!state.canRetryLookup || state.isLookingUp || state.isSaving || state.pendingDate == null) return
+        if (state.lookupNotFound) {
+            mutableState.value = state.copy(
+                scannerVisible = true, lookupBarcode = null, canRetryLookup = false,
+                lookupNotFound = false, dialogError = null,
+            )
+        } else {
+            lookupProduct(barcode, userId)
+        }
+    }
+
+    private fun lookupProduct(barcode: String, userId: String) {
+        if (nowMillis() < nextLookupAt) {
+            mutableState.value = mutableState.value.copy(
+                isLookingUp = false, canRetryLookup = true,
+                dialogError = "Espera un momento antes de volver a consultar Open Food Facts.",
+            )
+            return
+        }
+        lookupJob?.cancel()
+        mutableState.value = mutableState.value.copy(isLookingUp = true, canRetryLookup = false, lookupNotFound = false, dialogError = null)
         lookupJob = viewModelScope.launch {
             try {
-                val product = withTimeout(30_000L) { repository.lookup(barcode) }
+                val product = withTimeout(60_000L) { repository.lookup(barcode) }
                 ensureOwner(userId)
-                mutableState.value = mutableState.value.copy(product = product, isLookingUp = false)
+                mutableState.value = mutableState.value.copy(
+                    product = product, isLookingUp = false, lookupBarcode = null, canRetryLookup = false,
+                )
             } catch (error: CancellationException) {
                 if (error is TimeoutCancellationException) lookupFailed(userId, null) else throw error
             } catch (error: Exception) { lookupFailed(userId, error) }
@@ -294,10 +331,23 @@ class FoodDiaryViewModel internal constructor(
     }
 
     private fun lookupFailed(userId: String, error: Exception?) {
-        if (owner == userId) mutableState.value = mutableState.value.copy(
+        if (owner != userId) return
+        val failure = error as? FoodReadException
+        val wait = failure?.retryAfterMillis ?: if (failure?.rateLimited == true) 60_000L else 0L
+        val now = nowMillis()
+        nextLookupAt = maxOf(nextLookupAt, now + wait.coerceAtMost(Long.MAX_VALUE - now))
+        mutableState.value = mutableState.value.copy(
             isLookingUp = false,
-            dialogError = if (error is NotFoundRestException) "Producto no encontrado. Prueba otro código de barras."
-                else "No se pudo consultar el producto. Revisa la conexión y vuelve a escanear.",
+            lookupNotFound = failure?.productNotFound == true,
+            canRetryLookup = failure == null || failure.productNotFound ||
+                failure.status in listOf(408, 429, 500, 502, 503, 504),
+            dialogError = when {
+                failure?.productNotFound == true -> "Producto no encontrado. Prueba otro código de barra o intente nuevamente"
+                failure?.rateLimited == true ->
+                    "Open Food Facts alcanzó su límite de consultas. Espera un momento antes de reintentar."
+                failure?.sessionInvalid == true -> "No se pudo validar tu sesión. Vuelve a iniciar sesión."
+                else -> "No se pudo completar la consulta. Vuelve a intentar"
+            },
         )
     }
 
@@ -317,7 +367,7 @@ class FoodDiaryViewModel internal constructor(
         val uncertain = saveRequest != null || mutableState.value.saveAttempted
         saveRequest = null
         mutableState.value = mutableState.value.copy(
-            scannerVisible = false, isLookingUp = false, pendingDate = null, product = null, catalogProductId = null, manualDraft = null,
+            scannerVisible = false, isLookingUp = false, lookupBarcode = null, canRetryLookup = false, lookupNotFound = false, pendingDate = null, product = null, catalogProductId = null, manualDraft = null,
             editingEntry = null, isDeleting = false,
             dialogError = null, saveAttempted = false,
         )

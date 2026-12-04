@@ -391,6 +391,23 @@ class TrainingViewModel internal constructor(
         persist(); refresh()
     }
 
+    /** Al salir por la navegación principal, cierra vistas secundarias sin tocar entrenamientos en curso. */
+    fun leaveRoutinesSection() {
+        val state = mutableState.value
+        if (owner == null || state.isBusy || state.draftLocked || state.pendingSeries ||
+            state.selectionRequest != null || state.pendingArchiveId != null || state.pendingCancelSessionId != null) return
+        if (state.page == TrainingPage.WORKOUT && !state.changingRoutine && !state.isManagingRoutines) return
+        if (state.page == TrainingPage.LIBRARY && !state.changingRoutine && !state.isManagingRoutines &&
+            !state.browsingLibrary && state.viewedRoutineId == null && state.editingRoutineId == null) return
+        mutableState.value = state.copy(
+            page = TrainingPage.LIBRARY, changingRoutine = false, isManagingRoutines = false,
+            browsingLibrary = false, viewedRoutineId = null, editingRoutineId = null,
+            draft = RoutineDraft(), confirmDiscard = false, confirmRoutineId = null,
+            confirmArchiveId = null, confirmCancelSessionId = null,
+        )
+        persist()
+    }
+
     fun enterRoutines() {
         val state = mutableState.value
         if (state.isBusy || state.page == TrainingPage.CREATE || state.selectionRequest != null || state.pendingArchiveId != null || state.pendingCancelSessionId != null) return
@@ -562,7 +579,7 @@ class TrainingViewModel internal constructor(
         mutableState.value = mutableState.value.copy(draft = RoutineDraft(), draftLocked = false, editingRoutineId = null,
             page = if (mutableState.value.activeSession != null && !mutableState.value.changingRoutine && !mutableState.value.isManagingRoutines && !mutableState.value.browsingLibrary)
                 TrainingPage.WORKOUT else TrainingPage.LIBRARY, confirmDiscard = false)
-        persist(); refresh()
+        persist()
     }
 
     fun openSession(id: String) {

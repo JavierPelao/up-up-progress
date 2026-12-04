@@ -1,6 +1,9 @@
 package com.upupprogress.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -35,6 +38,7 @@ fun NutritionSummaryCard(
     targets: NutritionTargets?,
     modifier: Modifier = Modifier,
     showBorder: Boolean = true,
+    singleLineGrams: Boolean = false,
 ) {
     val calorieGoal = targets?.caloriesKcal?.toBigDecimal()
     val remaining = if (calorieGoal != null && consumed?.calories != null) calorieGoal - consumed.calories else null
@@ -67,13 +71,13 @@ fun NutritionSummaryCard(
                 }
             }
             NutrientProgress(consumed?.calories, calorieGoal, MaterialTheme.colorScheme.primary)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(if (singleLineGrams) 12.dp else 24.dp)) {
                 SummaryMacro("Proteínas", consumed?.protein, targets?.proteinGrams,
-                    MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                    MaterialTheme.colorScheme.primary, Modifier.weight(1f), singleLineGrams)
                 SummaryMacro("Carbohidratos", consumed?.carbs, targets?.carbsGrams,
-                    MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+                    MaterialTheme.colorScheme.tertiary, Modifier.weight(1f), singleLineGrams)
                 SummaryMacro("Grasas", consumed?.fat, targets?.fatGrams,
-                    MaterialTheme.colorScheme.onSurfaceVariant, Modifier.weight(1f))
+                    MaterialTheme.colorScheme.onSurfaceVariant, Modifier.weight(1f), singleLineGrams)
             }
             if (consumed != null && !consumed.isComplete) {
                 Text("Hay registros con información nutricional incompleta.", style = MaterialTheme.typography.bodySmall,
@@ -84,11 +88,21 @@ fun NutritionSummaryCard(
 }
 
 @Composable
-private fun SummaryMacro(label: String, consumed: BigDecimal?, goal: BigDecimal?, color: Color, modifier: Modifier) {
+private fun SummaryMacro(label: String, consumed: BigDecimal?, goal: BigDecimal?, color: Color, modifier: Modifier, singleLineGrams: Boolean) {
     Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("${formatFoodNumber(consumed)} / ${formatFoodNumber(goal)} g", modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        val grams = "${formatFoodNumber(consumed)} / ${formatFoodNumber(goal)} g"
+        if (singleLineGrams) {
+            BasicText(grams, modifier = Modifier.weight(1f).fillMaxWidth().wrapContentHeight(unbounded = true), maxLines = 1,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface),
+                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp,
+                    maxFontSize = MaterialTheme.typography.labelMedium.fontSize),
+            )
+        } else {
+            Text(grams, modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        }
         NutrientProgress(consumed, goal, color)
     }
 }

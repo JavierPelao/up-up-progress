@@ -7,33 +7,43 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
+private val exerciseMarks = Regex("\\p{M}+")
+private val exerciseSeparators = Regex("[^\\p{L}\\p{N}]+")
+
 private fun normalizedExerciseText(value: String): String =
     Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(exerciseMarks, "")
         .lowercase(Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .replace(exerciseSeparators, " ")
         .trim()
 
 internal fun canSearchExercises(query: String): Boolean =
     normalizedExerciseText(query).count { !it.isWhitespace() } >= 2
 
-/** El catálogo ya está cargado; escribir no realiza solicitudes ni crea ejercicios. */
-internal fun searchExerciseCatalog(catalog: List<ExerciseCatalogItem>, query: String): List<ExerciseCatalogItem> {
-    if (!canSearchExercises(query)) return emptyList()
-    val term = normalizedExerciseText(query)
-    val words = term.split(" ")
-    return catalog.distinctBy { it.id }.map { it to normalizedExerciseText(it.name) }
-        .filter { (_, name) -> words.all { it in name } }
-        .sortedWith(compareBy<Pair<ExerciseCatalogItem, String>> { (_, name) ->
-            when {
-                name == term -> 0
-                name.startsWith(term) -> 1
-                name.contains(term) -> 2
-                else -> 3
-            }
-        }.thenBy { it.second }.thenBy { it.first.id })
-        .map { it.first }
+/** Reutiliza los nombres preparados entre pulsaciones; no consulta la red. */
+internal class ExerciseCatalogSearchIndex(catalog: List<ExerciseCatalogItem>) {
+    private val entries = catalog.distinctBy { it.id }.map { it to normalizedExerciseText(it.name) }
+
+    fun search(query: String): List<ExerciseCatalogItem> {
+        val term = normalizedExerciseText(query)
+        if (term.count { !it.isWhitespace() } < 2) return emptyList()
+        val words = term.split(" ")
+        return entries
+            .filter { (_, name) -> words.all { it in name } }
+            .sortedWith(compareBy<Pair<ExerciseCatalogItem, String>> { (_, name) ->
+                when {
+                    name == term -> 0
+                    name.startsWith(term) -> 1
+                    name.contains(term) -> 2
+                    else -> 3
+                }
+            }.thenBy { it.second }.thenBy { it.first.id })
+            .map { it.first }
+    }
 }
+
+internal fun searchExerciseCatalog(catalog: List<ExerciseCatalogItem>, query: String): List<ExerciseCatalogItem> =
+    ExerciseCatalogSearchIndex(catalog).search(query)
 
 internal fun routineExerciseFromInput(
     initial: PlannedExercise?,

@@ -1,9 +1,10 @@
 package com.upupprogress.app.ui.screens.login
 
 import android.util.Patterns
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,7 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -52,8 +53,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.upupprogress.app.R
 import com.upupprogress.app.ui.theme.UpUpProgressTheme
-import androidx.compose.ui.unit.sp
 @Composable
 fun LoginScreen(
     onSignIn: (email: String, password: String) -> Unit,
@@ -122,33 +123,12 @@ fun LoginScreen(
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "↑",
-                        modifier = Modifier.clearAndSetSemantics {},
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Up Up Progress!",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontSize = 22.sp,
-                        lineHeight = 28.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            Image(
+                painter = painterResource(R.drawable.upupprogress_banner_new),
+                contentDescription = "Up Up Progress!",
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .widthIn(max = 300.dp).fillMaxWidth().aspectRatio(2048f / 683f),
+            )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

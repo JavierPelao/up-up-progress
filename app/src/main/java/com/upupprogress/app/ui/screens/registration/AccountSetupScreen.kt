@@ -28,7 +28,9 @@ fun AccountSetupScreen(
 ) {
     BackHandler(enabled = state.isLoading) { /* Esperar la confirmación antes de salir. */ }
     Column(modifier.fillMaxSize()) {
-        TextButton(onClick = onSignOut, enabled = !state.isLoading) { Text("Volver al inicio de sesión") }
+        if (!state.isLoading && state.hasConnectionError) {
+            TextButton(onClick = onSignOut) { Text("Volver al inicio de sesión") }
+        }
         when (state.setupPhase) {
             AccountSetupPhase.REQUIRED -> {
                 var form by rememberSaveable(stateSaver = OnboardingFormSaver) { mutableStateOf(state.setupForm) }
@@ -55,7 +57,7 @@ fun AccountSetupScreen(
                 if (state.isLoading || state.errorMessage == null) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(16.dp))
-                    Text(state.loadingMessage)
+                    Text(if (state.setupPhase == AccountSetupPhase.IDLE) "Cargando..." else state.loadingMessage)
                 }
                 state.errorMessage?.let {
                     Text(it, color = MaterialTheme.colorScheme.error)

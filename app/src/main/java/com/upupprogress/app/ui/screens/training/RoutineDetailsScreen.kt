@@ -25,6 +25,10 @@ fun RoutineDetailsScreen(
     onRetrySelection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (state.selectionRequest != null && state.isBusy) {
+        RoutineSelectionLoading(modifier)
+        return
+    }
     val routine = state.viewedRoutine
     LazyColumn(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),

@@ -36,6 +36,7 @@ enum class AccountSetupPhase { IDLE, CHECKING, REQUIRED, COMPLETE }
 data class RegistrationUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val hasConnectionError: Boolean = false,
     val result: RegistrationResult? = null,
     val setupPhase: AccountSetupPhase = AccountSetupPhase.IDLE,
     val setupForm: OnboardingFormState = OnboardingFormState(),
@@ -111,7 +112,7 @@ class RegistrationViewModel internal constructor(
         val account = auth.currentAccount() ?: return
         mutableUiState.value = RegistrationUiState(
             isLoading = true, setupPhase = AccountSetupPhase.CHECKING,
-            loadingMessage = "Comprobando tus datos…",
+            loadingMessage = "Cargando...",
         )
         try {
             val status = withTimeoutOrNull(30_000L) { onboarding.loadStatus() }
@@ -144,6 +145,7 @@ class RegistrationViewModel internal constructor(
                     mutableUiState.value = RegistrationUiState(
                         setupPhase = AccountSetupPhase.REQUIRED, setupForm = pending,
                         errorMessage = SETUP_ERROR_MESSAGE,
+                        hasConnectionError = isConnectionError(error),
                     )
                 }
             }
@@ -155,6 +157,7 @@ class RegistrationViewModel internal constructor(
             mutableUiState.value = RegistrationUiState(
                 setupPhase = AccountSetupPhase.CHECKING,
                 errorMessage = "No se pudo consultar tu configuración. Revisa la conexión y vuelve a intentarlo.",
+                hasConnectionError = isConnectionError(error),
             )
         }
     }
@@ -313,6 +316,9 @@ class RegistrationViewModel internal constructor(
     }
 
     private fun normalizeEmail(email: String) = email.trim().lowercase(Locale.ROOT)
+
+    // En Android, los errores de transporte y timeout del SDK heredan de IOException.
+    private fun isConnectionError(error: Exception): Boolean = error is IOException
 
     private fun registrationErrorMessage(error: Exception): String = when (error) {
         is AuthRestException -> when (error.errorCode) {

@@ -1,5 +1,10 @@
 package com.upupprogress.app.ui.screens.nutrition
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,13 +26,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.upupprogress.app.data.model.*
+import com.upupprogress.app.ui.components.AppAlertDialog
+import com.upupprogress.app.ui.components.FoodEntrySkeleton
 import com.upupprogress.app.ui.components.NutritionSummaryCard
+import com.upupprogress.app.ui.components.NutritionSummarySkeleton
 import com.upupprogress.app.ui.components.formatFoodNumber
 import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import java.math.BigDecimal
@@ -35,6 +44,8 @@ import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.Instant
+
+private enum class HistoricalFoodAction { ADD, SCAN }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,6 +59,11 @@ fun NutritionScreen(
     modifier: Modifier = Modifier,
 ) {
     var calendarOpen by remember { mutableStateOf(false) }
+    var historicalAction by remember(state.selectedDate) { mutableStateOf<HistoricalFoodAction?>(null) }
+    fun requestFoodAction(action: HistoricalFoodAction) {
+        if (state.selectedDate != state.todayDate) historicalAction = action
+        else if (action == HistoricalFoodAction.ADD) onRegisterFood() else onScan()
+    }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -73,14 +89,20 @@ fun NutritionScreen(
                     RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
                 ),
             ) {
-                NutritionSummaryCard(
-                    state.selectedDay?.consumed, state.selectedDay?.targets,
-                    modifier = Modifier.padding(horizontal = 1.dp),
-                    showBorder = true,
-                )
-                if (state.isLoading || state.error != null) {
-                    Column(Modifier.padding(horizontal = 16.dp)) {
-                        FoodDiaryStatus(state.isLoading, state.error, onRefresh)
+                Crossfade(
+                    targetState = state.isLoading && state.selectedDay == null,
+                    animationSpec = tween(280),
+                    label = "Resumen nutricional",
+                ) { waiting ->
+                    if (waiting) {
+                        NutritionSummarySkeleton(modifier = Modifier.padding(horizontal = 16.dp))
+                    } else {
+                        NutritionSummaryCard(
+                            state.selectedDay?.consumed, state.selectedDay?.targets,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            showBorder = true,
+                            singleLineGrams = true,
+                        )
                     }
                 }
                 Column(Modifier.fillMaxWidth().heightIn(min = 300.dp)) {
@@ -96,7 +118,7 @@ fun NutritionScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             OutlinedButton(
-                                onClick = onRegisterFood,
+                                onClick = { requestFoodAction(HistoricalFoodAction.ADD) },
                                 enabled = state.selectedDay != null && !state.isLoading && !state.isSaving,
                                 modifier = Modifier.heightIn(min = 28.dp),
                                 shape = RoundedCornerShape(12.dp),
@@ -117,12 +139,27 @@ fun NutritionScreen(
                             thickness = 1.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         )
+                        if (state.isLoading || state.error != null) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                FoodDiaryStatus(state.isLoading, state.error, onRefresh)
+                            }
+                        }
                         when {
-                            state.selectedDay == null -> Text(if (state.isLoading) "Cargando alimentos…" else "No se pudo consultar esta fecha.")
+                            state.selectedDay == null && state.isLoading -> repeat(2) { FoodEntrySkeleton() }
+                            state.selectedDay == null -> Text("No se pudo consultar esta fecha.")
                             state.selectedDay.entries.isEmpty() -> Text("No hay alimentos registrados para esta fecha.",
+                                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> state.selectedDay.entries.forEach { entry ->
-                                FoodEntryCard(entry, !state.isLoading && !state.isSaving) { onEditFood(entry) }
+                                key(state.selectedDate, entry.id) {
+                                    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+                                    AnimatedVisibility(visibleState = visible, enter = fadeIn(tween(280))) {
+                                        FoodEntryCard(entry, !state.isLoading && !state.isSaving) { onEditFood(entry) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -133,7 +170,7 @@ fun NutritionScreen(
             !state.isLookingUp && state.pendingDate == null && !state.scannerVisible && !calendarOpen
         ) {
             FloatingActionButton(
-                onClick = onScan,
+                onClick = { requestFoodAction(HistoricalFoodAction.SCAN) },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp),
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -165,14 +202,47 @@ fun NutritionScreen(
             dismissButton = { TextButton(onClick = { calendarOpen = false }) { Text("Cancelar") } },
         ) { DatePicker(picker) }
     }
+    historicalAction?.let { action ->
+        HistoricalFoodWarning(
+            canContinue = state.selectedDay?.date == state.selectedDate && !state.isLoading && !state.isSaving,
+            onDismiss = { historicalAction = null },
+            onConfirm = {
+                historicalAction = null
+                if (state.selectedDay?.date == state.selectedDate && !state.isLoading && !state.isSaving) {
+                    if (action == HistoricalFoodAction.ADD) onRegisterFood() else onScan()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HistoricalFoodWarning(
+    canContinue: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "Agregar en otra fecha",
+        text = { Text("El alimento que registrarás no corresponde a la fecha de hoy. ¿Deseas continuar?") },
+        confirmText = "Continuar",
+        onConfirm = onConfirm,
+        dismissText = "Volver",
+        confirmEnabled = canContinue,
+    )
 }
 
 @Composable
 fun FoodDiaryStatus(isLoading: Boolean, error: String?, onRefresh: () -> Unit) {
     if (isLoading) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            Text("Actualizando alimentos…", style = MaterialTheme.typography.bodySmall)
+            Text("Cargando alimentos…", style = MaterialTheme.typography.bodySmall)
         }
     }
     error?.let {
@@ -314,6 +384,27 @@ private fun FoodEntryCardPreview() {
     }
 }
 
+@Preview(name = "Aviso de alimento en otra fecha", showBackground = true, widthDp = 390, heightDp = 390)
+@Preview(name = "Aviso en pantalla compacta", showBackground = true, widthDp = 320, heightDp = 470, fontScale = 1.3f)
+@Composable
+private fun HistoricalFoodWarningPreview() {
+    UpUpProgressTheme {
+        HistoricalFoodWarning(true, {}, {})
+    }
+}
+
+@Preview(name = "Nutrición cargando", showBackground = true, widthDp = 390, heightDp = 850)
+@Preview(name = "Nutrición cargando compacta", showBackground = true, widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun NutritionLoadingPreview() {
+    UpUpProgressTheme {
+        NutritionScreen(
+            FoodDiaryUiState(todayDate = LocalDate.of(2026, 11, 8), isLoading = true),
+            onDateSelected = {}, onRegisterFood = {}, onScan = {}, onEditFood = {}, onRefresh = {},
+        )
+    }
+}
+
 @Preview(name = "Nutrición con alimentos", showBackground = true, widthDp = 390, heightDp = 850)
 @Preview(name = "Nutrición compacta", showBackground = true, widthDp = 320, heightDp = 640, fontScale = 1.3f)
 @Composable
@@ -326,5 +417,21 @@ private fun NutritionScreenPreview() {
     UpUpProgressTheme {
         NutritionScreen(FoodDiaryUiState(todayDate = date, selectedDay = day, today = day),
             onDateSelected = {}, onRegisterFood = {}, onScan = {}, onEditFood = {}, onRefresh = {})
+    }
+}
+
+@Preview(name = "Nutrición · Fecha sin alimentos", showBackground = true, widthDp = 390, heightDp = 850)
+@Preview(name = "Nutrición · Fecha sin alimentos compacta", showBackground = true, widthDp = 320, heightDp = 850, fontScale = 1.3f)
+@Composable
+private fun NutritionEmptyDayPreview() {
+    val today = LocalDate.of(2026, 11, 8)
+    val selectedDate = today.minusDays(1)
+    UpUpProgressTheme {
+        NutritionScreen(
+            FoodDiaryUiState(todayDate = today, selectedDate = selectedDate,
+                selectedDay = FoodDay(selectedDate, emptyList(),
+                    NutritionTargets(2200, BigDecimal("140"), BigDecimal("260"), BigDecimal("70")))),
+            onDateSelected = {}, onRegisterFood = {}, onScan = {}, onEditFood = {}, onRefresh = {},
+        )
     }
 }

@@ -143,6 +143,10 @@ class MainActivity : ComponentActivity() {
                         trainingViewModel.clear()
                     }
                 }
+                LaunchedEffect(foodState.showAddFood, foodState.pendingDate, showProfile, selectedDestination) {
+                    if (!foodState.showAddFood || foodState.pendingDate != null || showProfile ||
+                        selectedDestination != AppDestination.NUTRITION) foodSearchViewModel.cancelExternalSearch()
+                }
                 LaunchedEffect(canEnterHome, registrationState.profileRevision) {
                     if (canEnterHome && registrationState.profileRevision > 0) foodDiaryViewModel.refresh()
                 }
@@ -217,7 +221,10 @@ class MainActivity : ComponentActivity() {
                                 onBack = if (showProfile || selectedDestination != AppDestination.HOME) {
                                     ::returnToPreviousScreen
                                 } else null,
-                                onProfile = if (showMenu) ({ showProfile = true }) else null,
+                                onProfile = if (showMenu) ({
+                                    if (selectedDestination == AppDestination.TRAINING) trainingViewModel.leaveRoutinesSection()
+                                    showProfile = true
+                                }) else null,
                                 onSignOut = if (showMenu) loginViewModel::signOut else null,
                                 isSigningOut = loginState.isLoading,
                                 showBrandBanner = selectedDestination == AppDestination.HOME && !showProfile,
@@ -233,7 +240,12 @@ class MainActivity : ComponentActivity() {
                             AppBottomBar(
                                 selectedDestination = selectedDestination,
                                 onDestinationSelected = { destination ->
-                                    if (destination == AppDestination.TRAINING && selectedDestination != destination) trainingViewModel.enterRoutines()
+                                    if (selectedDestination == AppDestination.TRAINING && destination != selectedDestination) {
+                                        trainingViewModel.leaveRoutinesSection()
+                                    }
+                                    if (destination == AppDestination.TRAINING && selectedDestination != destination) {
+                                        trainingViewModel.enterRoutines()
+                                    }
                                     selectedDestination = destination
                                 }
                             )
@@ -403,6 +415,7 @@ class MainActivity : ComponentActivity() {
                             onCancel = foodDiaryViewModel::cancelProduct,
                             onManualDraftChange = foodDiaryViewModel::changeManualDraft,
                             onDelete = foodDiaryViewModel::deleteFood,
+                            onRetryLookup = foodDiaryViewModel::retryLookup,
                         )
                     }
                 }

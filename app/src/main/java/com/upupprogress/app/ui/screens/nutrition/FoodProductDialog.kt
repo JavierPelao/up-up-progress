@@ -42,13 +42,14 @@ fun FoodProductDialog(
     onCancel: () -> Unit,
     onManualDraftChange: (ManualFoodDraft) -> Unit = {},
     onDelete: () -> Unit = {},
+    onRetryLookup: () -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = { if (!state.isSaving) onCancel() },
         properties = DialogProperties(dismissOnBackPress = !state.isSaving, dismissOnClickOutside = false,
             usePlatformDefaultWidth = false),
     ) {
-        FoodProductContent(state, onQuantityChange, onMealChange, onAdd, onCancel, onManualDraftChange, onDelete)
+        FoodProductContent(state, onQuantityChange, onMealChange, onAdd, onCancel, onManualDraftChange, onDelete, onRetryLookup)
     }
 }
 
@@ -62,8 +63,10 @@ private fun FoodProductContent(
     onCancel: () -> Unit,
     onManualDraftChange: (ManualFoodDraft) -> Unit = {},
     onDelete: () -> Unit = {},
+    onRetryLookup: () -> Unit = {},
 ) {
     val product = state.manualDraft?.toProduct() ?: state.product
+    val lookupPending = product == null && state.lookupBarcode != null
     val quantity = parseFoodQuantity(state.quantity)
     val values = quantity?.let { product?.perHundred?.forQuantity(it) }
     var mealMenu by remember { mutableStateOf(false) }
@@ -113,8 +116,14 @@ private fun FoodProductContent(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (state.isLookingUp) {
-                            CircularProgressIndicator()
-                            Text("Consultando producto…")
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator()
+                                Text("Consultando producto…", textAlign = TextAlign.Center)
+                            }
                         }
                         state.manualDraft?.let { draft ->
                             ManualProductFields(draft, !state.isSaving && !state.saveAttempted, onManualDraftChange)
@@ -196,8 +205,17 @@ private fun FoodProductContent(
                         }
                         state.dialogError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (state.isSaving) {
-                            CircularProgressIndicator()
-                            Text(if (state.isDeleting) "Eliminando alimento…" else "Guardando alimento…")
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator()
+                                Text(
+                                    if (state.isDeleting) "Eliminando alimento…" else "Guardando alimento…",
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
@@ -207,8 +225,14 @@ private fun FoodProductContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Button(
-                            onClick = onAdd,
-                            enabled = (state.editingEntry != null || product?.canRecord == true) && state.manualDraft?.canRecord != false && quantity != null && !state.isLookingUp && !state.isSaving && !state.isDeleting,
+                            onClick = if (lookupPending) onRetryLookup else onAdd,
+                            enabled = if (lookupPending) {
+                                state.canRetryLookup && !state.isLookingUp && !state.isSaving
+                            } else {
+                                (state.editingEntry != null || product?.canRecord == true) &&
+                                    state.manualDraft?.canRecord != false && quantity != null &&
+                                    !state.isLookingUp && !state.isSaving && !state.isDeleting
+                            },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = if (state.editingEntry != null) 4.dp else 12.dp, vertical = 8.dp),
@@ -217,7 +241,9 @@ private fun FoodProductContent(
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                         ) {
-                            if (state.editingEntry != null) {
+                            if (lookupPending) {
+                                Text("Reintentar", textAlign = TextAlign.Center)
+                            } else if (state.editingEntry != null) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),

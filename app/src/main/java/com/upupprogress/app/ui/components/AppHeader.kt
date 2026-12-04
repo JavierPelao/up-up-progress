@@ -16,7 +16,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import android.graphics.BitmapFactory
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.unit.Dp
 import com.upupprogress.app.R
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -59,7 +65,7 @@ fun AppHeader(
                 ) {
                     // Ajusta el tamaño y la posición del logo de forma independiente.
                     Image(
-                        painter = painterResource(R.drawable.upupprogress_header_logo),
+                        painter = headerPainter(R.drawable.upupprogress_header_logo, 36.dp),
                         contentDescription = null,
                         modifier = Modifier.size(36.dp).offset(x = 0.dp, y = 0.dp),
                         contentScale = ContentScale.Fit,
@@ -67,7 +73,7 @@ fun AppHeader(
                     // 1f = tamaño original; 1.25f = 25 % más grande, sin cambiar el logo.
                     val headerTextScale = 1.25f
                     Image(
-                        painter = painterResource(R.drawable.upupprogress_header_text),
+                        painter = headerPainter(R.drawable.upupprogress_header_text, 200.dp),
                         contentDescription = "Up Up Progress",
                         modifier = Modifier.width(160.dp).height(46.dp)
                             .offset(x = (-22).dp, y = 0.dp)
@@ -127,6 +133,25 @@ fun AppHeader(
         expandedHeight = 46.dp,
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
     )
+}
+
+/** Decodifica al tamaño necesario sin ampliar los PNG de drawable según la densidad. */
+@Composable
+private fun headerPainter(@DrawableRes id: Int, width: Dp): BitmapPainter {
+    val resources = LocalContext.current.resources
+    val pixels = with(LocalDensity.current) { width.roundToPx() }
+    val bitmap = remember(resources, id, pixels) {
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inScaled = false
+            inSampleSize = 1
+        }
+        BitmapFactory.decodeResource(resources, id, options)
+        while (options.outWidth / (options.inSampleSize * 2) >= pixels) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        checkNotNull(BitmapFactory.decodeResource(resources, id, options)).asImageBitmap()
+    }
+    return remember(bitmap) { BitmapPainter(bitmap) }
 }
 
 private fun headerIcon(name: String, strokeWidth: Float = 1.8f, draw: PathBuilder.() -> Unit): ImageVector =

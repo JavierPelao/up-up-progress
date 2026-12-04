@@ -1,5 +1,9 @@
 package com.upupprogress.app.ui.screens.training
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -20,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import com.upupprogress.app.data.model.PlannedExercise
 import com.upupprogress.app.data.model.RoutinePlan
 import com.upupprogress.app.data.model.WorkoutSession
+import com.upupprogress.app.ui.components.SkeletonBar
+import com.upupprogress.app.ui.components.skeletonBrush
 import com.upupprogress.app.ui.screens.nutrition.NutritionWeekSelector
 import com.upupprogress.app.ui.theme.UpUpProgressTheme
 import java.time.Instant
@@ -39,6 +47,27 @@ private val OpenWorkoutIcon = ImageVector.Builder("OpenWorkout", 24.dp, 24.dp, 2
     }
 }.build()
 
+@Preview(name = "Cargando rutina seleccionada", widthDp = 360, heightDp = 640)
+@Composable
+private fun RoutineSelectionLoadingPreview() {
+    UpUpProgressTheme { RoutineSelectionLoading() }
+}
+
+@Composable
+internal fun RoutineSelectionLoading(modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, androidx.compose.ui.Alignment.CenterVertically),
+        ) {
+            Text("Cargando rutina seleccionada...", textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium)
+            CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 4.dp)
+        }
+    }
+}
+
 @Composable
 fun TrainingScreen(
     state: TrainingUiState,
@@ -57,6 +86,10 @@ fun TrainingScreen(
     onCancelRoutine: () -> Unit = {},
     onRetryCancelRoutine: () -> Unit = {},
 ) {
+    if (state.selectionRequest != null && state.isBusy) {
+        RoutineSelectionLoading(modifier)
+        return
+    }
     val visibleSessions = state.sessions.filter { state.selectedDate == state.today || it.hasRecordedData }
     val returnSession = state.activeSession?.takeIf { state.changingRoutine && !state.isManagingRoutines }
     val showLibraryActions = state.selectedDate == state.today &&
@@ -77,7 +110,9 @@ fun TrainingScreen(
                     TextButton(onClick = onRefresh, enabled = !state.isBusy) { Text("Reintentar indicadores") }
                 }
             } }
-            if (state.isLoading || state.isBusy) item { LinearProgressIndicator(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) }
+            if (state.isBusy || (state.isLoading && state.selectedDate != state.today)) item {
+                LinearProgressIndicator(Modifier.padding(horizontal = 16.dp).fillMaxWidth())
+            }
             state.error?.let { message -> item {
                 Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
                 TextButton(onClick = onRefresh, enabled = !state.isBusy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Actualizar") }
@@ -114,7 +149,13 @@ fun TrainingScreen(
                     }
                 } }
             }
+            if (state.selectedDate == state.today && state.isLoading && state.error == null) item {
+                RoutineLibrarySkeleton(state.routines.size, state.isManagingRoutines)
+            }
             if (state.selectedDate == state.today && !state.isLoading && state.error == null) item {
+                key(state.isManagingRoutines, state.changingRoutine) {
+                    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+                    AnimatedVisibility(visibleState = visible, enter = fadeIn(tween(280))) {
                 Card(
                     Modifier.fillMaxWidth(), shape = RoundedCornerShape(0.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -193,6 +234,8 @@ fun TrainingScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                    }
+                }
             }
 
         }
@@ -206,8 +249,15 @@ fun TrainingScreen(
                             state.pendingArchiveId == null && (!state.pendingSeries || state.pendingCancelSessionId != null),
                         modifier = Modifier.padding(16.dp).fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                        border = BorderStroke(1.dp, if (!state.isBusy && !state.isLoading &&
+                            state.selectionRequest == null && state.pendingArchiveId == null &&
+                            (!state.pendingSeries || state.pendingCancelSessionId != null))
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                            else MaterialTheme.colorScheme.outlineVariant),
                     ) { Text(if (state.pendingCancelSessionId != null) "Comprobar cancelación" else "Cancelar rutina actual") }
                 }
             }
@@ -249,6 +299,36 @@ fun TrainingScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Gestionar")
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineLibrarySkeleton(loadedCount: Int, managing: Boolean) {
+    val brush = skeletonBrush(true, MaterialTheme.colorScheme.outlineVariant)
+    Card(
+        modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "Cargando rutinas" },
+        shape = RoundedCornerShape(0.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            SkeletonBar(Modifier.fillMaxWidth(0.7f).height(20.dp), brush)
+            repeat(loadedCount.coerceIn(1, 3)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SkeletonBar(Modifier.fillMaxWidth(0.6f).height(24.dp), brush)
+                        SkeletonBar(Modifier.fillMaxWidth(0.88f).height(16.dp), brush)
+                        SkeletonBar(Modifier.fillMaxWidth(0.52f).height(16.dp), brush)
+                        if (!managing) SkeletonBar(Modifier.fillMaxWidth().height(1.dp), brush)
+                        SkeletonBar(Modifier.fillMaxWidth().height(if (managing) 48.dp else 40.dp), brush)
                     }
                 }
             }
@@ -372,6 +452,40 @@ internal fun TrainingDateHeader(selectedDate: LocalDate, today: LocalDate, onDat
             }, enabled = picker.selectedDateMillis != null) { Text("Ver fecha") } },
             dismissButton = { TextButton(onClick = { calendarOpen = false }) { Text("Cancelar") } },
         ) { DatePicker(picker) }
+    }
+}
+
+@Preview(name = "Rutinas cargando", showBackground = true, widthDp = 390, heightDp = 900)
+@Preview(name = "Rutinas cargando compactas", showBackground = true, widthDp = 320, heightDp = 720, fontScale = 1.3f)
+@Composable
+private fun TrainingLibraryLoadingPreview() {
+    val day = LocalDate.of(2026, 11, 11)
+    val routines = listOf(
+        RoutinePlan("legs", "Piernas", "Fuerza y estabilidad", emptyList()),
+        RoutinePlan("torso", "Torso", "Pecho, espalda y brazos", emptyList()),
+    )
+    UpUpProgressTheme {
+        TrainingScreen(
+            TrainingUiState(selectedDate = day, today = day, routines = routines,
+                isLoading = true, changingRoutine = true),
+            onCreateRoutine = {}, onChooseRoutine = {}, onViewRoutine = {}, onOpenSession = {},
+            onDateSelected = {}, onRefresh = {}, onRetrySelection = {},
+        )
+    }
+}
+
+@Preview(name = "Gestionar rutinas cargando", showBackground = true, widthDp = 390, heightDp = 780)
+@Composable
+private fun RoutineManagementLoadingPreview() {
+    val day = LocalDate.of(2026, 11, 11)
+    val routine = RoutinePlan("legs", "Piernas", "Fuerza y estabilidad", emptyList())
+    UpUpProgressTheme {
+        TrainingScreen(
+            TrainingUiState(selectedDate = day, today = day, routines = listOf(routine),
+                isLoading = true, isManagingRoutines = true),
+            onCreateRoutine = {}, onChooseRoutine = {}, onViewRoutine = {}, onOpenSession = {},
+            onDateSelected = {}, onRefresh = {}, onRetrySelection = {},
+        )
     }
 }
 

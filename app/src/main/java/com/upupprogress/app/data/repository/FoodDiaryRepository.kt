@@ -5,6 +5,9 @@ import com.upupprogress.app.data.remote.SupabaseClientProvider
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.functions.functions
+import io.github.jan.supabase.exceptions.RestException
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.plugins.timeout
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
@@ -35,8 +38,6 @@ interface FoodSearchGateway {
     suspend fun searchPublished(query: String, page: Int): FoodSearchPage
     suspend fun searchExternal(query: String, page: Int): FoodSearchPage
 }
-
-class FoodSearchUnavailable(val rateLimited: Boolean = false) : Exception()
 
 private const val ENTRY_COLUMNS = "id,user_id,product_id,consumed_on,meal_type,quantity,unit,product_name_snapshot," +
     "energy_kcal_100_snapshot,protein_g_100_snapshot,carbs_g_100_snapshot,fat_g_100_snapshot"
@@ -84,19 +85,16 @@ class FoodDiaryRepository internal constructor(
         val term = normalizeFoodSearch(query)
         require(term.length >= 2 && page in 1..50)
         val userId = actor()
-        val response = client.functions.invoke("search-food-products") {
-            method = HttpMethod.Get
-            parameter("q", term)
-            parameter("page", page)
-        }
-        ensureActor(userId)
-        if (response.status.value !in 200..299) throw FoodSearchUnavailable(response.status.value == 429)
+        val response = readFoodFunction("search-food-products",
+            mapOf("q" to term, "page" to page.toString()), userId)
         val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
         val products = body["products"]?.jsonArray ?: error("Invalid search response")
         val parsed = products.map { FoodProduct.fromJson(it.jsonObject) }
         check(parsed.all { it.id == null && it.barcode?.let(::validFoodBarcode) == true })
-        return FoodSearchPage(parsed.distinctBy { it.barcode },
-            body["has_more"]?.jsonPrimitive?.booleanOrNull == true && page < 50)
+        val hasMore = checkNotNull(body["has_more"]?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull) {
+            "Invalid search response"
+        }
+        return FoodSearchPage(parsed.distinctBy { it.barcode }, hasMore && page < 50)
     }
 
     private suspend fun publishedProduct(id: String, userId: String): FoodProduct {
@@ -112,12 +110,39 @@ class FoodDiaryRepository internal constructor(
     override suspend fun lookup(barcode: String): FoodProduct {
         require(validFoodBarcode(barcode))
         val userId = actor()
-        val response = client.functions.invoke("lookup-food-product") {
-            method = HttpMethod.Get
-            parameter("barcode", barcode)
-        }
-        ensureActor(userId)
+        val response = readFoodFunction("lookup-food-product", mapOf("barcode" to barcode), userId)
         return FoodProduct.fromJson(Json.parseToJsonElement(response.bodyAsText()).jsonObject, barcode)
+    }
+
+    /** Una sola solicitud Android; Supabase controla los intentos contra el proveedor. */
+    private suspend fun readFoodFunction(
+        function: String, parameters: Map<String, String>, userId: String,
+    ): HttpResponse {
+        try {
+            val response = client.functions.invoke(function) {
+                timeout {
+                    requestTimeoutMillis = 60_000
+                    socketTimeoutMillis = 60_000
+                }
+                method = HttpMethod.Get
+                parameters.forEach { (key, value) -> parameter(key, value) }
+            }
+            ensureActor(userId)
+            if (response.status.value !in 200..299) throw readFailure(
+                function, response.status.value, response.headers["Retry-After"], response.bodyAsText(),
+            )
+            return response
+        } catch (error: RestException) {
+            ensureActor(userId)
+            throw readFailure(function, error.statusCode, error.response.headers["Retry-After"], error.error)
+        }
+    }
+
+    private fun readFailure(function: String, status: Int, retryAfter: String?, body: String): FoodReadException {
+        val notFound = function == "lookup-food-product" && status == 404 && runCatching {
+            Json.parseToJsonElement(body).jsonObject.string("error") == "Producto no encontrado"
+        }.getOrDefault(false)
+        return FoodReadException(status, foodRetryAfterMillis(retryAfter), productNotFound = notFound)
     }
 
     override suspend fun loadRecordedDates(start: LocalDate, end: LocalDate): Set<LocalDate> {

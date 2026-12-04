@@ -24,6 +24,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import java.text.BreakIterator
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +37,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import java.math.BigDecimal
 import java.time.LocalDate
+
+internal fun analysisSummarySentences(summary: String): List<String> =
+    summary.replace("\r\n", "\n").split('\n').flatMap { line ->
+        val text = line.trim()
+        if (text.isEmpty()) return@flatMap emptyList()
+        val boundaries = BreakIterator.getSentenceInstance(Locale.forLanguageTag("es-CL"))
+        boundaries.setText(text)
+        buildList {
+            var start = boundaries.first()
+            var end = boundaries.next()
+            while (end != BreakIterator.DONE) {
+                text.substring(start, end).trim().takeIf(String::isNotEmpty)?.let(::add)
+                start = end
+                end = boundaries.next()
+            }
+        }
+    }
 
 private val RefreshProgressIcon = ImageVector.Builder("RefreshProgress", 24.dp, 24.dp, 24f, 24f).apply {
     path(fill = SolidColor(Color.Black)) {
@@ -155,7 +174,11 @@ fun ProgressScreen(
                         state.error?.let { Text(it) }
                         analysis?.let {
                             Text("Resumen de tus registros", style = MaterialTheme.typography.titleSmall)
-                            Text(it.summary)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                analysisSummarySentences(it.summary).forEach { sentence ->
+                                    Text(sentence)
+                                }
+                            }
                             if (it.suggestions.isNotEmpty()) {
                                 Text(
                                     if (it.generatedByAi) "Sugerencias de IA" else "Para obtener un análisis",

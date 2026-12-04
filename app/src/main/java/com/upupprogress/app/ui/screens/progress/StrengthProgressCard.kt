@@ -5,6 +5,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
@@ -17,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -58,6 +63,8 @@ fun StrengthProgressCard(
     var exerciseExpanded by remember { mutableStateOf(false) }
     var exerciseEditing by remember { mutableStateOf(false) }
     var exerciseFocused by remember { mutableStateOf(false) }
+    // Cierra las sugerencias al seleccionar, pero sigue sincronizando el campo con el teclado.
+    var selectionClosed by remember { mutableStateOf(false) }
     var exerciseLimit by remember { mutableIntStateOf(4) }
     var exerciseQuery by remember { mutableStateOf(TextFieldValue()) }
     val focusManager = LocalFocusManager.current
@@ -105,25 +112,32 @@ fun StrengthProgressCard(
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
             ExposedDropdownMenuBox(
                 expanded = exerciseExpanded,
-                onExpandedChange = { exerciseExpanded = it },
+                onExpandedChange = { if (!selectionClosed) exerciseExpanded = it },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 OutlinedTextField(
                     value = exerciseQuery,
                     onValueChange = { updated ->
                         if (updated.text.length <= TrainingInputLimits.MAX_NAME) {
-                            if (updated.text != exerciseQuery.text) {
+                            if (!selectionClosed && updated.text != exerciseQuery.text) {
                                 exerciseEditing = true
                                 exerciseLimit = 4
                             }
                             exerciseQuery = updated
-                            exerciseExpanded = true
+                            if (!selectionClosed) exerciseExpanded = true
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
+                        .focusProperties { canFocus = !selectionClosed }
                         .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                selectionClosed = false
+                            }
+                        }
                         .onFocusChanged { focus ->
-                            if (focus.isFocused && !exerciseFocused) {
+                            if (focus.isFocused && !exerciseFocused && !selectionClosed) {
                                 exerciseQuery = exerciseQuery.copy(selection = TextRange(0, exerciseQuery.text.length))
                                 exerciseEditing = false
                                 exerciseExpanded = true
@@ -137,7 +151,7 @@ fun StrengthProgressCard(
                     placeholder = { Text("Selecciona un ejercicio…", maxLines = 1) },
                     leadingIcon = { Icon(FoodSearchIcon, contentDescription = null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { exerciseExpanded = true }),
+                    keyboardActions = KeyboardActions(onSearch = { selectionClosed = false; exerciseExpanded = true }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -154,6 +168,7 @@ fun StrengthProgressCard(
                     expanded = exerciseExpanded,
                     onDismissRequest = {
                         exerciseExpanded = false
+                        selectionClosed = true
                         exerciseEditing = false
                         exerciseQuery = TextFieldValue(selected?.name.orEmpty())
                         focusManager.clearFocus()
@@ -183,7 +198,8 @@ fun StrengthProgressCard(
                                     exerciseQuery = TextFieldValue(exercise.name)
                                     exerciseEditing = false
                                     exerciseExpanded = false
-                                    focusManager.clearFocus()
+                                    selectionClosed = true
+                                    focusManager.clearFocus(force = true)
                                     onExerciseSelected(exercise.id)
                                 },
                             )
@@ -271,6 +287,7 @@ fun StrengthProgressCard(
                 }
                 }
             }
+            if (state.isLoading) StrengthLoadingStatus(Modifier.padding(top = 6.dp))
             state.progress?.let { progress ->
                 val maximum = progress.points.mapNotNull { it.maximumLoad?.value }.maxOrNull()
                 val estimate = progress.points.mapNotNull { it.estimatedOneRepMax?.value }.maxOrNull()
@@ -290,8 +307,7 @@ fun StrengthProgressCard(
         }
         when {
             state.isLoading -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Cargando tu progreso…", style = MaterialTheme.typography.bodyMedium)
+                if (state.exercises.isEmpty()) StrengthLoadingStatus()
             }
             state.error != null -> {
                 Text(state.error, color = MaterialTheme.colorScheme.error)
@@ -362,6 +378,18 @@ fun StrengthProgressCard(
         }
         }
 
+    }
+}
+
+@Composable
+private fun StrengthLoadingStatus(modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text("Cargando...", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
